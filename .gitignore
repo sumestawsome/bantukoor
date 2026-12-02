@@ -1,0 +1,68 @@
+# ==============================================================================
+# BantuKoor Root .gitignore
+# Hanya folder backend/, frontend/, dan .gitignore root yang diunggah ke GitHub.
+# ==============================================================================
+
+# 1. File & Folder Referensi / Tools Lokal di Root
+.playwright-mcp/
+JobDex.in.html
+JobDex.in_files/
+reff.md
+.vscode/
+.idea/
+.cursor/
+.codex/
+.zed/
+.DS_Store
+Thumbs.db
+desktop.ini
+
+# 2. Kredensial & Environment (Kecuali .env.example)
+.env
+**/.env
+.env.*
+**/.env.*
+!**/.env.example
+!.env.example
+backend/auth.json
+
+# 3. Dependensi & Hasil Build
+**/node_modules/
+**/vendor/
+frontend/dist/
+frontend/dist-ssr/
+backend/public/build/
+backend/public/hot
+backend/public/storage
+backend/public/fonts-manifest.dev.json
+
+# 4. Log, Cache, Key, & Database Lokal Laravel
+backend/storage/*.key
+backend/storage/logs/*.log
+backend/storage/framework/cache/data/*
+backend/storage/framework/sessions/*
+backend/storage/framework/views/*
+backend/bootstrap/cache/*.php
+backend/database/*.sqlite
+backend/database/*.sqlite-journal
+*.log
+npm-debug.log*
+yarn-debug.log*
+yarn-error.log*
+pnpm-debug.log*
+.phpunit.result.cache
+.phpunit.cache/
+
+# 5. Pertahankan struktur folder penting Laravel (.gitkeep & .gitignore)
+!backend/storage/app/public/.gitkeep
+!backend/storage/framework/cache/data/.gitkeep
+!backend/storage/framework/sessions/.gitkeep
+!backend/storage/framework/views/.gitkeep
+!backend/storage/logs/.gitkeep
+!backend/bootstrap/cache/.gitkeep
+!backend/storage/app/public/.gitignore
+!backend/storage/framework/cache/data/.gitignore
+!backend/storage/framework/sessions/.gitignore
+!backend/storage/framework/views/.gitignore
+!backend/storage/logs/.gitignore
+!backend/bootstrap/cache/.gitignore
