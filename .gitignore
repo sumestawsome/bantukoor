@@ -17,13 +17,15 @@ reff.md
 Thumbs.db
 desktop.ini
 
-# 2. Kredensial & Environment (Kecuali .env.example)
+# 2. Kredensial & Environment (Kecuali .env.example & .env.production.example)
 .env
 **/.env
 .env.*
 **/.env.*
 !**/.env.example
 !.env.example
+!**/.env.production.example
+!.env.production.example
 backend/auth.json
 
 # 3. Dependensi & Hasil Build
