@@ -1,0 +1,28 @@
+{
+  "generated_at": "2026-12-12T02:47:00+08:00",
+  "environment": {
+    "backend_server": "php artisan serve --host=127.0.0.1 --port=8000 (PHP 8.3.16 CLI, single-threaded, OPcache CLI disabled)",
+    "frontend_server": "Vite v8.3.8 dev server (http://127.0.0.1:5173)",
+    "database": "MySQL 3306 (bantukoor_db)",
+    "viewport": "1440x900"
+  },
+  "cold_and_warm_loads": [
+    {"page": "Login", "samples": 3, "cold": {"ttfb_ms": {"min": 5, "median": 6, "max": 9}, "fcp_ms": {"min": 320, "median": 396, "max": 396}, "primary_ready_ms": {"min": 328, "median": 401, "max": 401}, "all_ready_ms": {"min": 1087, "median": 1101, "max": 1188}, "api_reqs": 0, "dups": 0, "fails": 0}, "warm": {"ttfb_ms": {"min": 3, "median": 3, "max": 4}, "fcp_ms": {"min": 92, "median": 92, "max": 192}, "primary_ready_ms": {"min": 91, "median": 96, "max": 203}, "all_ready_ms": {"min": 590, "median": 596, "max": 714}, "api_reqs": 0, "dups": 0, "fails": 0}},
+    {"page": "PublicWorkspace (Before Fix)", "samples": 3, "cold": {"ttfb_ms": {"min": 4, "median": 6, "max": 6}, "fcp_ms": {"min": 592, "median": 656, "max": 660}, "api_max_ms": {"min": 744, "median": 758, "max": 961}, "primary_ready_ms": {"min": 1391, "median": 1476, "max": 1707}, "all_ready_ms": {"min": 1991, "median": 2033, "max": 2258}, "api_reqs": 2, "dups_total": 3, "fails": 0}, "warm": {"ttfb_ms": {"min": 3, "median": 3, "max": 4}, "fcp_ms": {"min": 376, "median": 384, "max": 488}, "api_max_ms": {"min": 737, "median": 768, "max": 777}, "primary_ready_ms": {"min": 1133, "median": 1173, "max": 1277}, "all_ready_ms": {"min": 1620, "median": 1664, "max": 1760}, "api_reqs": 2, "dups_total": 3, "fails": 0}},
+    {"page": "PublicWorkspace (After cachedGet Fix)", "samples": 3, "cold": {"dups_total": 0}, "warm": {"primary_ready_ms": {"min": 806, "median": 823, "max": 905}, "dups_total": 0}},
+    {"page": "Dashboard", "samples": 3, "cold": {"ttfb_ms": {"min": 4, "median": 6, "max": 6}, "fcp_ms": {"min": 308, "median": 308, "max": 512}, "api_max_ms": {"min": 2721, "median": 2746, "max": 2775}, "primary_ready_ms": {"min": 4091, "median": 4137, "max": 4256}, "all_ready_ms": {"min": 4522, "median": 4574, "max": 4684}, "api_reqs": 5, "dups_total": 0, "fails": 0}, "warm": {"ttfb_ms": {"min": 2, "median": 4, "max": 6}, "fcp_ms": {"min": 412, "median": 424, "max": 508}, "api_max_ms": {"min": 1649, "median": 1721, "max": 1767}, "primary_ready_ms": {"min": 2090, "median": 2172, "max": 2313}, "all_ready_ms": {"min": 2557, "median": 2619, "max": 2777}, "api_reqs": 5, "dups_total": 0, "fails": 0}},
+    {"page": "Tasks", "samples": 3, "cold": {"ttfb_ms": {"min": 6, "median": 6, "max": 8}, "fcp_ms": {"min": 284, "median": 408, "max": 428}, "api_max_ms": {"min": 2504, "median": 2595, "max": 2609}, "primary_ready_ms": {"min": 4048, "median": 4069, "max": 4207}, "all_ready_ms": {"min": 4519, "median": 4530, "max": 4660}, "api_reqs": 5, "dups_total": 0, "fails": 0}, "warm": {"ttfb_ms": {"min": 3, "median": 4, "max": 6}, "fcp_ms": {"min": 408, "median": 416, "max": 508}, "api_max_ms": {"min": 1410, "median": 1476, "max": 1606}, "primary_ready_ms": {"min": 2069, "median": 2096, "max": 2198}, "all_ready_ms": {"min": 2530, "median": 2577, "max": 2666}, "api_reqs": 5, "dups_total": 0, "fails": 0}},
+    {"page": "Calendar", "samples": 3, "cold": {"ttfb_ms": {"min": 4, "median": 6, "max": 8}, "fcp_ms": {"min": 272, "median": 344, "max": 452}, "api_max_ms": {"min": 688, "median": 699, "max": 702}, "primary_ready_ms": {"min": 1944, "median": 1998, "max": 2154}, "all_ready_ms": {"min": 2425, "median": 2488, "max": 2636}, "api_reqs": 2, "dups_total": 0, "fails": 0}, "warm": {"ttfb_ms": {"min": 3, "median": 3, "max": 4}, "fcp_ms": {"min": 400, "median": 412, "max": 504}, "api_max_ms": {"min": 482, "median": 493, "max": 494}, "primary_ready_ms": {"min": 901, "median": 904, "max": 995}, "all_ready_ms": {"min": 1384, "median": 1400, "max": 1490}, "api_reqs": 2, "dups_total": 0, "fails": 0}},
+    {"page": "Settings", "samples": 3, "cold": {"ttfb_ms": {"min": 4, "median": 5, "max": 7}, "fcp_ms": {"min": 280, "median": 328, "max": 336}, "api_max_ms": {"min": 1166, "median": 1230, "max": 1239}, "primary_ready_ms": {"min": 2577, "median": 2593, "max": 2630}, "all_ready_ms": {"min": 2956, "median": 2962, "max": 3013}, "api_reqs": 3, "dups_total": 0, "fails": 0}, "warm": {"ttfb_ms": {"min": 2, "median": 3, "max": 4}, "fcp_ms": {"min": 396, "median": 400, "max": 504}, "api_max_ms": {"min": 781, "median": 817, "max": 835}, "primary_ready_ms": {"min": 1277, "median": 1305, "max": 1351}, "all_ready_ms": {"min": 1715, "median": 1729, "max": 1795}, "api_reqs": 3, "dups_total": 0, "fails": 0}}
+  ],
+  "spa_navigation_warm": [
+    {"page": "Dashboard", "samples": 5, "min_ms": 21, "median_ms": 21, "max_ms": 25, "api_reqs_median": 0},
+    {"page": "Tasks", "samples": 5, "min_ms": 170, "median_ms": 171, "max_ms": 719, "api_reqs_median": 0},
+    {"page": "Calendar", "samples": 5, "min_ms": 11, "median_ms": 14, "max_ms": 296, "api_reqs_median": 0},
+    {"page": "Events", "samples": 5, "min_ms": 11, "median_ms": 12, "max_ms": 31, "api_reqs_median": 0},
+    {"page": "Members", "samples": 5, "min_ms": 18, "median_ms": 20, "max_ms": 87, "api_reqs_median": 0},
+    {"page": "References", "samples": 5, "min_ms": 15, "median_ms": 17, "max_ms": 61, "api_reqs_median": 0},
+    {"page": "Settings", "samples": 5, "min_ms": 25, "median_ms": 26, "max_ms": 29, "api_reqs_median": 0},
+    {"page": "Profile", "samples": 5, "min_ms": 8, "median_ms": 9, "max_ms": 11, "api_reqs_median": 0}
+  ]
+}

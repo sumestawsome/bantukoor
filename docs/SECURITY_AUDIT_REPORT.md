@@ -1,0 +1,16 @@
+# Security Audit Report — BantuKoor
+
+Tanggal Audit: 12 Desember 2026
+
+## 1. Temuan Audit & Perbaikan yang Diterapkan
+
+| ID | Severity | Area | Temuan Awal | Perbaikan | Status |
+|---|---|---|---|---|---|
+| SEC-01 | **P1 (High)** | RBAC Secrets (`SettingController.php`) | Endpoint `GET /api/settings/whatsapp` mengembalikan `cron_secret_token`, `cron_url`, `wa_webhook_secret`, dan `webhook_url` kepada `$canManage` (`koordinator_divisi` & `sekretaris_divisi`), serta mengizinkan update secret cron/webhook oleh non-`super_admin`. | Dibatasi ketat hanya untuk `super_admin` pada baca & ubah (`SettingController.php`), serta diselaraskan pada UI `SettingsPage.jsx`. Terverifikasi oleh regression test `koordinator_divisi` menerima `null`. | FIXED |
+| SEC-02 | **P1 (High)** | Token & Demo Credentials (`LoginPage.jsx`) | Banner sukses login merender potongan token Sanctum (`Token: ...`) ke DOM; blok `QUICK DEMO LOGIN` dengan kredensial seeder akan ikut ter-bundle pada build produksi Cloudflare Pages. | Dihapus tampilan `tokenSnippet` di DOM; blok `QUICK DEMO LOGIN` digated di bawah `import.meta.env.DEV` sehingga otomatis terhapus oleh Vite pada build produksi. | FIXED |
+| SEC-03 | **P2 (Medium)** | At-Rest Encryption (`system_settings`) | `gemini_api_key` sudah terenkripsi (`enc::`), tetapi `groq_api_key` legacy masih plaintext (`PLAINTEXT_LEN_56`), dan `gowa_basic_pass`, `green_api_token_instance`, serta `fonnte_api_token` belum memakai `setSecret()`/`getSecret()`. | Diperbarui pada `SettingController.php` & `WhatsappGatewayService.php` ke `setSecret`/`getSecret`, ditambah migrasi non-destruktif `2026_12_12_000001_encrypt_existing_system_secrets.php`. Diverifikasi `gemini_api_key=ENCRYPTED` & `groq_api_key=ENCRYPTED`. | FIXED |
+| SEC-04 | **P2 (Medium)** | Default Fallback Secrets | Nilai fallback `wa_webhook_secret` (`bantukoor-webhook-2026`) dan `cron_secret_token` (`bantukoor-cron-2026`) bersifat default dev di konfigurasi fallback. | Didokumentasikan pada `DEPLOYMENT_CHECKLIST.md` sebagai kewajiban pengisian secret acak 32+ karakter sebelum go-live produksi. | MITIGATED / PROD CHECKLIST |
+| SEC-05 | **Info** | Webhook Security | Validasi secret constant-time (`hash_equals`), tolak secret kosong (`503`), `throttle:120,1`, group-only (`@g.us`), strict allowlist, anti-echo, anti-looping, dedupe `idMessage`, penolakan identitas ambigu, & blokir quoted multi-`#ID`. | Diverifikasi via `BantukoorPhaseNextTest`. | PASS |
+| SEC-06 | **Info** | Export Security | Otorisasi backend di `ReportExportController` (`403` untuk `anggota`), sanitasi formula injection CSV & XLSX (`=`, `+`, `-`, `@`), zero password/API key/secret di file ekspor. | Diverifikasi via `BantukoorPhaseNextTest` + inspeksi langsung file download browser. | PASS |
+| SEC-07 | **Info** | Cache Isolation | `queryCache.js` dibersihkan penuh saat `login`, `logout`, HTTP `401`, dan mutasi API; `RiskEngineService` diinvalidasi via model observers; AI context di-scope ketat per RBAC user. | Diverifikasi via `BantukoorPhaseNextTest` & `api.js`. | PASS |
+| SEC-08 | **Info** | Repository Hygiene | `git status` bersih tanpa script QA di root atau `backend/public/`; `.gitignore` memblokir `.env` dan artefak lokal. | Diverifikasi. | PASS |
