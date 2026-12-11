@@ -5,6 +5,7 @@ namespace App\Http\Controllers\Api;
 use App\Models\Task;
 use App\Models\TaskUpload;
 use App\Models\User;
+use App\Policies\TaskPolicy;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Storage;
@@ -21,6 +22,15 @@ class TaskUploadController extends BaseController
 
         if (! $task) {
             return $this->error('Tugas tidak ditemukan', 404);
+        }
+
+        $actor = $request->user();
+        if (! $actor) {
+            return $this->error('Autentikasi diperlukan untuk mengunggah hasil pengerjaan.', 401);
+        }
+
+        if (! app(TaskPolicy::class)->executeTask($actor, $task)) {
+            return $this->error('Anda tidak memiliki hak akses untuk mengunggah hasil pada tugas ini.', 403);
         }
 
         $validated = $request->validate([
@@ -90,7 +100,7 @@ class TaskUploadController extends BaseController
         }
 
         $nextVersion = (TaskUpload::where('task_id', $taskId)->max('version_number') ?? 0) + 1;
-        $user = $request->user() ?? $task->pic ?? User::find($task->coordinator_id) ?? User::first();
+        $user = $actor;
 
         // Tandai upload sebelumnya sebagai bukan final jika upload baru diset final
         $isFinal = $validated['is_final_candidate'] ?? true;
@@ -146,6 +156,16 @@ class TaskUploadController extends BaseController
             return $this->error('Berkas upload tidak ditemukan', 404);
         }
 
+        $actor = $request->user();
+        if (! $actor) {
+            return $this->error('Autentikasi diperlukan untuk mengubah riwayat berkas.', 401);
+        }
+
+        $task = $upload->task;
+        if (! $task || ! app(TaskPolicy::class)->executeTask($actor, $task)) {
+            return $this->error('Anda tidak memiliki hak akses untuk mengubah riwayat berkas ini.', 403);
+        }
+
         $validated = $request->validate([
             'file_name' => 'nullable|string|max:255',
             'file_url' => 'nullable|string|max:500',
@@ -183,13 +203,23 @@ class TaskUploadController extends BaseController
     /**
      * Hapus riwayat berkas pengerjaan.
      */
-    public function destroy(string|int $taskIdOrUploadId, string|int $uploadId = null): JsonResponse
+    public function destroy(Request $request, string|int $taskIdOrUploadId, string|int $uploadId = null): JsonResponse
     {
         $id = $uploadId ?? $taskIdOrUploadId;
         $upload = TaskUpload::find($id);
 
         if (! $upload) {
             return $this->error('Berkas upload tidak ditemukan', 404);
+        }
+
+        $actor = $request->user();
+        if (! $actor) {
+            return $this->error('Autentikasi diperlukan untuk menghapus riwayat berkas.', 401);
+        }
+
+        $task = $upload->task;
+        if (! $task || ! app(TaskPolicy::class)->executeTask($actor, $task)) {
+            return $this->error('Anda tidak memiliki hak akses untuk menghapus riwayat berkas ini.', 403);
         }
 
         // Hapus file fisik jika tersimpan di local storage

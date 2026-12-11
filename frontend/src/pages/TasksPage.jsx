@@ -4,8 +4,10 @@ import {
   ArchiveRestore,
   CalendarClock,
   ClipboardList,
+  Download,
   Edit3,
   Eye,
+  FileSpreadsheet,
   LayoutGrid,
   List,
   Mic,
@@ -46,6 +48,7 @@ import TaskFormModal from '../components/tasks/TaskFormModal';
 import VoiceJobdeskModal from '../components/tasks/VoiceJobdeskModal';
 import { useAuth } from '../contexts/AuthContext';
 import api from '../lib/api';
+import { cachedGet } from '../lib/queryCache';
 import { canManageTasks } from '../lib/permissions';
 import {
   detectTaskCategoryFromTitle,
@@ -84,6 +87,16 @@ function getOrgLabel(task) {
   return `${campusCode} / ${ormawaShort}`;
 }
 
+const EXPORT_SCOPE_OPTIONS = [
+  { value: 'all', label: 'Scope: Rekap Semua Tugas Sesuai Filter' },
+  { value: 'by_division', label: 'Scope: Rekap per Divisi' },
+  { value: 'by_pic', label: 'Scope: Rekap per PIC' },
+  { value: 'by_status', label: 'Scope: Rekap Status' },
+  { value: 'deadline', label: 'Scope: Rekap Deadline' },
+  { value: 'risk', label: 'Scope: Rekap Risiko Tertinggi' },
+  { value: 'event_progress', label: 'Scope: Rekap Progres Kepanitiaan' },
+];
+
 export default function TasksPage() {
   const { user } = useAuth();
   const toast = useToast();
@@ -108,6 +121,8 @@ export default function TasksPage() {
   const [isLoading, setIsLoading] = useState(true);
   const [archivingId, setArchivingId] = useState(null);
   const [loadError, setLoadError] = useState(null);
+  const [exportScope, setExportScope] = useState('all');
+  const [exportingFormat, setExportingFormat] = useState(null);
 
   const [detailTask, setDetailTask] = useState(null);
   const [formModalState, setFormModalState] = useState({
@@ -145,9 +160,9 @@ export default function TasksPage() {
   useEffect(() => {
     let cancelled = false;
     Promise.all([
-      api.get('/events').catch(() => null),
-      api.get('/divisions').catch(() => null),
-      api.get('/members', { params: { active_only: 1 } }).catch(() => null),
+      cachedGet('/events', { ttlMs: 30000 }).catch(() => null),
+      cachedGet('/divisions', { ttlMs: 60000 }).catch(() => null),
+      cachedGet('/members', { params: { active_only: 1 }, ttlMs: 60000 }).catch(() => null),
     ]).then(([eventsRes, divisionsRes, membersRes]) => {
       if (cancelled) return;
       setEvents(Array.isArray(eventsRes?.data?.data) ? eventsRes.data.data : []);
@@ -168,8 +183,7 @@ export default function TasksPage() {
     const params = buildFilterParams();
 
     const timer = setTimeout(() => {
-      api
-        .get('/tasks', { params })
+      cachedGet('/tasks', { params, ttlMs: 15000 })
         .then((res) => {
           if (cancelled) return;
           setTasks(Array.isArray(res?.data?.data) ? res.data.data : []);
@@ -195,7 +209,7 @@ export default function TasksPage() {
     setIsLoading(true);
     setLoadError(null);
     try {
-      const res = await api.get('/tasks', { params: buildFilterParams() });
+      const res = await cachedGet('/tasks', { params: buildFilterParams(), force: true });
       setTasks(Array.isArray(res?.data?.data) ? res.data.data : []);
       toast.info('Daftar job desk berhasil disegarkan.');
     } catch {
@@ -204,6 +218,40 @@ export default function TasksPage() {
       toast.error(msg);
     } finally {
       setIsLoading(false);
+    }
+  };
+
+  const handleExportReport = async (format) => {
+    setExportingFormat(format);
+    try {
+      const params = {
+        ...buildFilterParams(),
+        format,
+        scope: exportScope,
+      };
+      const res = await api.get('/reports/export', {
+        params,
+        responseType: 'blob',
+      });
+
+      const disposition = res.headers?.['content-disposition'] || '';
+      const fileMatch = disposition.match(/filename="?([^"]+)"?/i);
+      const filename = fileMatch?.[1] || `bantukoor_rekap_${exportScope}.${format}`;
+
+      const blobUrl = window.URL.createObjectURL(new Blob([res.data]));
+      const link = document.createElement('a');
+      link.href = blobUrl;
+      link.setAttribute('download', filename);
+      document.body.appendChild(link);
+      link.click();
+      link.remove();
+      window.URL.revokeObjectURL(blobUrl);
+
+      toast.success(`Rekap laporan ${format.toUpperCase()} berhasil diunduh.`);
+    } catch (err) {
+      toast.error(err.response?.data?.message || `Gagal mengekspor rekap ${format.toUpperCase()}.`);
+    } finally {
+      setExportingFormat(null);
     }
   };
 
@@ -338,6 +386,52 @@ export default function TasksPage() {
           )}
         </div>
       </div>
+
+      {/* Bar Export Rekap CSV & XLSX (Khusus Role Berwenang) */}
+      {canManage && (
+        <Card>
+          <CardContent className="p-3 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3 bg-slate-50">
+            <div className="flex items-center gap-2 text-xs font-mono text-slate-700">
+              <FileSpreadsheet className="size-4 text-[#0C8C5E]" />
+              <span>Export Rekap Kepanitiaan &amp; Risiko (Mengikuti Filter Aktif)</span>
+            </div>
+
+            <div className="flex flex-wrap items-center gap-2">
+              <Select
+                value={exportScope}
+                onChange={(e) => setExportScope(e.target.value)}
+                aria-label="Pilih cakupan rekap export"
+                wrapperClassName="w-64"
+                options={EXPORT_SCOPE_OPTIONS}
+              />
+
+              <Button
+                type="button"
+                variant="white"
+                size="sm"
+                loading={exportingFormat === 'csv'}
+                disabled={exportingFormat !== null}
+                leftIcon={<Download className="size-3.5" />}
+                onClick={() => handleExportReport('csv')}
+              >
+                Export CSV
+              </Button>
+
+              <Button
+                type="button"
+                variant="black"
+                size="sm"
+                loading={exportingFormat === 'xlsx'}
+                disabled={exportingFormat !== null}
+                leftIcon={<FileSpreadsheet className="size-3.5 text-[#0C8C5E]" />}
+                onClick={() => handleExportReport('xlsx')}
+              >
+                Export Excel (.xlsx)
+              </Button>
+            </div>
+          </CardContent>
+        </Card>
+      )}
 
       {/* Error Load */}
       {loadError && (

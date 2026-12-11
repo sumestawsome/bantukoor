@@ -7,11 +7,13 @@ use App\Models\DesignSystem;
 use App\Models\Division;
 use App\Models\Event;
 use App\Models\Task;
+use App\Models\TaskChecklist;
 use App\Models\TaskLink;
 use App\Models\TaskPic;
 use App\Models\TaskStatusLog;
 use App\Models\TaskUpload;
 use App\Models\User;
+use App\Policies\TaskPolicy;
 use App\Services\AiTaskExtractorService;
 use App\Services\ReferenceMatcherService;
 use App\Services\TaskReminderService;
@@ -29,6 +31,24 @@ use Illuminate\Support\Str;
 class TaskController extends BaseController
 {
     private const STATUS_RULE = 'belum_dimulai,sedang_dikerjakan,butuh_bantuan,stuck,menunggu_materi,draft_selesai,perlu_revisi,revisi_dikerjakan,menunggu_approval,approved,ditunda';
+
+    private const PIC_ALLOWED_STATUSES = [
+        'belum_dimulai',
+        'sedang_dikerjakan',
+        'menunggu_materi',
+        'butuh_bantuan',
+        'stuck',
+        'menunggu_approval',
+    ];
+
+    private const DEFAULT_CHECKLIST_ITEMS = [
+        'Pahami brief tugas, target output, dan standar design kit acara',
+        'Kumpulkan materi, teks/copywriting, dan aset pendukung',
+        'Kerjakan draf utama sesuai spesifikasi ukuran dan palet warna',
+        'Periksa ulang kerapian tipografi, kontras warna, dan detail informasi',
+        'Unggah file/tautan hasil pengerjaan ke halaman workspace tugas',
+        'Ajukan status ke Menunggu Approval untuk ditinjau koordinator',
+    ];
 
     private const STATUS_LABELS = [
         'belum_dimulai' => 'Belum Dimulai',
@@ -249,19 +269,139 @@ class TaskController extends BaseController
     }
 
     /**
+     * Hitung ulang persentase progres seluruh event terdampak secara konsisten.
+     */
+    private function recalculateEventProgressSafely(mixed ...$eventIds): void
+    {
+        collect($eventIds)
+            ->filter(fn ($id) => ! empty($id))
+            ->map(fn ($id) => (int) $id)
+            ->unique()
+            ->each(function (int $eventId) {
+                Event::find($eventId)?->recalculateProgress();
+            });
+    }
+
+    /**
+     * Buat checklist dari input klien atau 6 item checklist operasional standar bila kosong.
+     */
+    private function syncTaskChecklists(Task $task, ?array $providedChecklists = null): void
+    {
+        $items = [];
+
+        if (! empty($providedChecklists)) {
+            foreach ($providedChecklists as $entry) {
+                if (is_string($entry) && trim($entry) !== '') {
+                    $items[] = trim($entry);
+                } elseif (is_array($entry)) {
+                    $label = trim((string) ($entry['label'] ?? $entry['title'] ?? ''));
+                    if ($label !== '') {
+                        $items[] = $label;
+                    }
+                }
+            }
+        }
+
+        if (empty($items)) {
+            $items = self::DEFAULT_CHECKLIST_ITEMS;
+        }
+
+        foreach (array_values($items) as $index => $label) {
+            TaskChecklist::create([
+                'task_id' => $task->id,
+                'label' => substr($label, 0, 255),
+                'is_done' => false,
+                'order_index' => $index + 1,
+            ]);
+        }
+    }
+
+    /**
+     * Sembunyikan informasi PII/internal saat workspace jobdesk diakses secara publik tanpa login.
+     */
+    private function sanitizePublicTaskPayload(Task $task): void
+    {
+        $hiddenUserFields = [
+            'email',
+            'whatsapp_number',
+            'remember_token',
+            'whatsapp_command_pin',
+            'created_at',
+            'updated_at',
+        ];
+
+        foreach (['pic', 'coordinator', 'approver', 'creator'] as $relation) {
+            if ($task->relationLoaded($relation) && $task->{$relation}) {
+                $task->{$relation}->makeHidden($hiddenUserFields);
+            }
+        }
+
+        if ($task->relationLoaded('pics')) {
+            $task->pics->each(fn ($picUser) => $picUser->makeHidden($hiddenUserFields));
+        }
+
+        if ($task->relationLoaded('checklists')) {
+            $task->checklists->each(function ($item) use ($hiddenUserFields) {
+                if ($item->relationLoaded('doneBy') && $item->doneBy) {
+                    $item->doneBy->makeHidden($hiddenUserFields);
+                }
+            });
+        }
+
+        if ($task->relationLoaded('uploads')) {
+            $task->uploads->each(function ($upload) use ($hiddenUserFields) {
+                if ($upload->relationLoaded('uploadedBy') && $upload->uploadedBy) {
+                    $upload->uploadedBy->makeHidden($hiddenUserFields);
+                }
+            });
+        }
+
+        if ($task->relationLoaded('statusLogs')) {
+            $task->statusLogs->each(function ($log) use ($hiddenUserFields) {
+                if ($log->relationLoaded('changedBy') && $log->changedBy) {
+                    $log->changedBy->makeHidden($hiddenUserFields);
+                }
+            });
+        }
+
+        if ($task->relationLoaded('event') && $task->event) {
+            $task->event->makeHidden(['whatsapp_group_id', 'whatsapp_group_name']);
+        }
+
+        if ($task->relationLoaded('division') && $task->division) {
+            $task->division->makeHidden(['whatsapp_group_id']);
+        }
+
+        if ($task->relationLoaded('ormawa') && $task->ormawa) {
+            $task->ormawa->makeHidden(['whatsapp_group_id']);
+        }
+    }
+
+    /**
      * Tampilkan daftar tugas dengan filter lengkap & kalkulasi risk_status.
      */
     public function index(Request $request): JsonResponse
     {
-        $query = Task::with([
-            'ormawa.campus',
-            'pic',
-            'pics',
-            'checklists',
-            'event',
-            'division',
-            'coordinator',
-        ]);
+        $withRelations = [
+            'ormawa:id,name,short_name,campus_id',
+            'ormawa.campus:id,name,code,slug,city',
+            'pic:id,name,whatsapp_number,global_role,avatar_url',
+            'pics:id,name,whatsapp_number,global_role,avatar_url',
+            'checklists:id,task_id,label,is_done,order_index',
+            'event:id,name,event_date,status,division_id',
+            'division:id,name,slug',
+            'coordinator:id,name,whatsapp_number,global_role,avatar_url',
+        ];
+
+        if ($request->boolean('include_recent_logs')) {
+            $withRelations['statusLogs'] = fn ($q) => $q
+                ->select(['id', 'task_id', 'from_status', 'to_status', 'changed_by', 'source', 'note', 'created_at'])
+                ->with('changedBy:id,name')
+                ->latest('id')
+                ->limit(5);
+        }
+
+        $query = Task::with($withRelations);
 
         if ($request->filled('search')) {
             $search = trim((string) $request->search);
@@ -403,6 +543,7 @@ class TaskController extends BaseController
             'data_sensitivity' => 'nullable|in:normal,internal,sensitive',
             'design_kit_source' => 'nullable|in:event,division,manual',
             'visual_direction_override' => 'nullable|string',
+            'checklists' => 'nullable|array',
             'broadcast_wa' => 'nullable|boolean',
         ]);
 
@@ -422,6 +563,16 @@ class TaskController extends BaseController
             if ($eventRecord?->division_id) {
                 $divisionId = $eventRecord->division_id;
             }
+        }
+
+        if (! app(TaskPolicy::class)->manageTask(
+            $user,
+            null,
+            $eventId ? (int) $eventId : null,
+            $divisionId ? (int) $divisionId : null,
+            $type
+        )) {
+            return $this->error('Anda tidak memiliki hak akses untuk membuat job desk pada lingkup ini.', 403);
         }
 
         $redactionLinks = $this->normalizeStringArray($request->input('redaction_links'));
@@ -550,6 +701,8 @@ class TaskController extends BaseController
 
             $this->syncTaskLinks($createdTask, $redactionLinks, $designRefLinks, $driveRefLinks);
 
+            $this->syncTaskChecklists($createdTask, $validated['checklists'] ?? null);
+
             TaskStatusLog::create([
                 'task_id' => $createdTask->id,
                 'from_status' => null,
@@ -577,27 +730,49 @@ class TaskController extends BaseController
             'statusLogs.changedBy',
         ]);
 
+        $this->recalculateEventProgressSafely($loadedTask->event_id);
+
         $response = [
             'success' => true,
             'message' => 'Job desk berhasil ditambahkan',
             'data' => $loadedTask,
         ];
 
-        // Pemicu Instan Reminder jika tenggat masuk milestone mendesak
+        // Pemicu Instan Reminder & Broadcast WA non-blocking setelah response (shared-hosting safe)
+        $taskId = $loadedTask->id;
         if ($loadedTask->deadline && $loadedTask->status !== 'approved') {
-            $reminderResult = app(TaskReminderService::class)->sendInstantReminderForTask($loadedTask);
-            if ($reminderResult) {
-                $response['instant_reminder_sent'] = true;
-                $response['reminder_status'] = $reminderResult['status'];
-            }
+            $response['instant_reminder_sent'] = true;
+            dispatch(function () use ($taskId) {
+                try {
+                    $freshTask = Task::with(['event', 'division', 'pic', 'pics', 'coordinator'])->find($taskId);
+                    if ($freshTask) {
+                        app(TaskReminderService::class)->sendInstantReminderForTask($freshTask);
+                    }
+                } catch (\Throwable $e) {
+                    \Illuminate\Support\Facades\Log::warning('Instant reminder on store failed: '.$e->getMessage());
+                }
+            })->afterResponse();
         }
 
         if ($request->boolean('broadcast_wa')) {
-            try {
-                $createdMedia = $request->file('file') ?? $request->file('attachment');
-                app(WhatsappGatewayService::class)->notifyTaskCreated($loadedTask, $createdMedia);
-            } catch (\Throwable $e) {
-                \Illuminate\Support\Facades\Log::warning('WA notifyTaskCreated failed: '.$e->getMessage());
+            $createdMedia = $request->file('file') ?? $request->file('attachment');
+            if ($createdMedia) {
+                try {
+                    app(WhatsappGatewayService::class)->notifyTaskCreated($loadedTask, $createdMedia);
+                } catch (\Throwable $e) {
+                    \Illuminate\Support\Facades\Log::warning('WA notifyTaskCreated failed: '.$e->getMessage());
+                }
+            } else {
+                dispatch(function () use ($taskId) {
+                    try {
+                        $freshTask = Task::with(['event', 'division', 'pic', 'pics', 'coordinator'])->find($taskId);
+                        if ($freshTask) {
+                            app(WhatsappGatewayService::class)->notifyTaskCreated($freshTask, null);
+                        }
+                    } catch (\Throwable $e) {
+                        \Illuminate\Support\Facades\Log::warning('WA notifyTaskCreated failed: '.$e->getMessage());
+                    }
+                })->afterResponse();
             }
 
             $response['whatsapp_preview'] = $this->buildWhatsappPreview($loadedTask);
@@ -641,10 +816,15 @@ class TaskController extends BaseController
      */
     public function update(Request $request, string|int $id): JsonResponse
     {
-        $task = Task::find($id);
+        $task = Task::with(['pic', 'pics', 'event', 'division'])->find($id);
 
         if (! $task) {
             return $this->error('Tugas tidak ditemukan', 404);
+        }
+
+        $user = $request->user();
+        if (! app(TaskPolicy::class)->manageTask($user, $task)) {
+            return $this->error('Anda tidak memiliki hak akses untuk memperbarui job desk ini.', 403);
         }
 
         $validated = $request->validate([
@@ -677,8 +857,10 @@ class TaskController extends BaseController
             'broadcast_wa' => 'nullable|boolean',
         ]);
 
-        $user = $request->user();
         $oldStatus = $task->status;
+        $oldEventId = $task->event_id;
+        $oldPicId = $task->pic_id;
+        $oldPicName = $task->pic?->name ?? 'Belum ditugaskan';
 
         $nextType = $validated['type'] ?? $task->type;
         $nextEventId = array_key_exists('event_id', $validated)
@@ -816,6 +998,17 @@ class TaskController extends BaseController
                     $validated['pic_ids'] ?? [],
                     $validated['primary_pic_id'] ?? null
                 );
+
+                $updatedPicId = $task->fresh()->pic_id;
+                if ((int) ($oldPicId ?? 0) !== (int) ($updatedPicId ?? 0) && $updatedPicId) {
+                    $numQuery = Task::where('pic_id', $updatedPicId)->where('id', '!=', $task->id);
+                    if ($nextType === 'acara' && $nextEventId) {
+                        $numQuery->where('event_id', $nextEventId);
+                    } elseif ($nextDivisionId) {
+                        $numQuery->where('division_id', $nextDivisionId);
+                    }
+                    $task->update(['pic_task_number' => ((int) $numQuery->max('pic_task_number')) + 1]);
+                }
             }
 
             if ($request->has('redaction_links') || $request->has('design_ref_links') || $request->has('drive_ref_links')) {
@@ -849,19 +1042,59 @@ class TaskController extends BaseController
             'statusLogs.changedBy',
         ]);
 
+        $picChanged = (int) ($oldPicId ?? 0) !== (int) ($loadedTask->pic_id ?? 0);
+        if ($picChanged) {
+            $newPicName = $loadedTask->pic?->name ?? 'Belum ditugaskan';
+            TaskStatusLog::create([
+                'task_id' => $loadedTask->id,
+                'from_status' => $loadedTask->status,
+                'to_status' => $loadedTask->status,
+                'changed_by' => $user->id,
+                'source' => 'web',
+                'note' => "Pergantian PIC: {$oldPicName} -> {$newPicName}.",
+            ]);
+            $loadedTask->load('statusLogs.changedBy');
+        }
+
+        $this->recalculateEventProgressSafely($oldEventId, $loadedTask->event_id);
+
         $response = [
             'success' => true,
             'message' => 'Job desk berhasil diperbarui',
             'data' => $loadedTask,
         ];
 
-        // Pemicu Instan Reminder jika deadline/status diperbarui dan masuk milestone mendesak
+        $updatedTaskId = $loadedTask->id;
+
+        // Pemicu Instan Reminder & notifikasi WA non-blocking setelah response
         if ($loadedTask->deadline && $loadedTask->status !== 'approved') {
-            $reminderResult = app(TaskReminderService::class)->sendInstantReminderForTask($loadedTask);
-            if ($reminderResult) {
-                $response['instant_reminder_sent'] = true;
-                $response['reminder_status'] = $reminderResult['status'];
-            }
+            $response['instant_reminder_sent'] = true;
+            dispatch(function () use ($updatedTaskId) {
+                try {
+                    $freshTask = Task::with(['event', 'division', 'pic', 'pics', 'coordinator'])->find($updatedTaskId);
+                    if ($freshTask) {
+                        app(TaskReminderService::class)->sendInstantReminderForTask($freshTask);
+                    }
+                } catch (\Throwable $e) {
+                    \Illuminate\Support\Facades\Log::warning('Instant reminder on update failed: '.$e->getMessage());
+                }
+            })->afterResponse();
+        }
+
+        // Kirim notifikasi WA tugas baru kepada PIC pengganti apabila terjadi pergantian PIC
+        if ($picChanged && ! empty($loadedTask->pic_id)) {
+            $response['pic_reassigned'] = true;
+            $response['reassignment_wa_status'] = 'queued';
+            dispatch(function () use ($updatedTaskId) {
+                try {
+                    $freshTask = Task::with(['event', 'division', 'pic', 'pics', 'coordinator'])->find($updatedTaskId);
+                    if ($freshTask) {
+                        app(WhatsappGatewayService::class)->notifyTaskCreated($freshTask);
+                    }
+                } catch (\Throwable $e) {
+                    \Illuminate\Support\Facades\Log::warning('WA reassignment notifyTaskCreated failed: '.$e->getMessage());
+                }
+            })->afterResponse();
         }
 
         if ($request->boolean('broadcast_wa')) {
@@ -883,10 +1116,17 @@ class TaskController extends BaseController
                 $changes['Informasi'] = 'Pembaruan detail / brief job desk';
             }
 
-            try {
-                app(WhatsappGatewayService::class)->notifyTaskUpdated($loadedTask, $changes);
-            } catch (\Throwable $e) {
-                \Illuminate\Support\Facades\Log::warning('WA notifyTaskUpdated failed: '.$e->getMessage());
+            if (! ($picChanged && ! empty($loadedTask->pic_id))) {
+                dispatch(function () use ($updatedTaskId, $changes) {
+                    try {
+                        $freshTask = Task::with(['event', 'division', 'pic', 'pics'])->find($updatedTaskId);
+                        if ($freshTask) {
+                            app(WhatsappGatewayService::class)->notifyTaskUpdated($freshTask, $changes);
+                        }
+                    } catch (\Throwable $e) {
+                        \Illuminate\Support\Facades\Log::warning('WA notifyTaskUpdated failed: '.$e->getMessage());
+                    }
+                })->afterResponse();
             }
 
             $response['whatsapp_preview'] = $this->buildWhatsappPreview($loadedTask);
@@ -900,13 +1140,17 @@ class TaskController extends BaseController
      */
     public function toggleArchive(Request $request, string|int $id): JsonResponse
     {
-        $task = Task::find($id);
+        $task = Task::with(['event', 'division'])->find($id);
 
         if (! $task) {
             return $this->error('Tugas tidak ditemukan', 404);
         }
 
         $user = $request->user();
+        if (! app(TaskPolicy::class)->manageTask($user, $task)) {
+            return $this->error('Anda tidak memiliki hak akses untuk mengarsipkan atau memulihkan job desk ini.', 403);
+        }
+
         $nextArchived = ! (bool) $task->is_archived;
 
         DB::transaction(function () use ($task, $nextArchived, $user) {
@@ -923,6 +1167,8 @@ class TaskController extends BaseController
             ]);
         });
 
+        $this->recalculateEventProgressSafely($task->event_id);
+
         $label = $nextArchived ? 'diarsipkan' : 'dipulihkan dari arsip';
 
         return $this->success(
@@ -936,10 +1182,31 @@ class TaskController extends BaseController
      */
     public function updateStatus(Request $request, string|int $id): JsonResponse
     {
-        $task = Task::find($id);
+        $task = Task::with(['event', 'division', 'pics'])->find($id);
 
         if (! $task) {
             return $this->error('Tugas tidak ditemukan', 404);
+        }
+
+        $user = $request->user();
+        $taskPolicy = app(TaskPolicy::class);
+
+        if (! $taskPolicy->executeTask($user, $task)) {
+            return $this->error('Anda tidak memiliki hak akses untuk memperbarui status job desk ini.', 403);
+        }
+
+        $request->validate([
+            'status' => 'required|string',
+        ]);
+
+        $requestedStatus = (string) $request->input('status');
+        $isManager = $taskPolicy->manageTask($user, $task);
+
+        if (! $isManager && ! in_array($requestedStatus, self::PIC_ALLOWED_STATUSES, true)) {
+            return $this->error(
+                'Status tersebut hanya dapat diatur melalui alur review atau keputusan koordinator.',
+                403
+            );
         }
 
         $validated = $request->validate([
@@ -952,7 +1219,6 @@ class TaskController extends BaseController
 
         $oldStatus = $task->status;
         $newStatus = $validated['status'];
-        $user = $request->user();
 
         DB::transaction(function () use ($task, $oldStatus, $newStatus, $validated, $user) {
             $updates = [
@@ -988,6 +1254,8 @@ class TaskController extends BaseController
             ]);
         });
 
+        $this->recalculateEventProgressSafely($task->event_id);
+
         return $this->success(
             $task->fresh(['statusLogs.changedBy', 'pic', 'pics', 'checklists', 'approver']),
             "Status tugas berhasil diperbarui ke {$newStatus}"
@@ -999,10 +1267,19 @@ class TaskController extends BaseController
      */
     public function submitResult(Request $request, string|int $id): JsonResponse
     {
-        $task = Task::find($id);
+        $task = Task::with(['event', 'division', 'pics'])->find($id);
 
         if (! $task) {
             return $this->error('Tugas tidak ditemukan', 404);
+        }
+
+        $user = $request->user() ?? auth('sanctum')->user();
+        if (! $user) {
+            return $this->error('Autentikasi diperlukan untuk menyetorkan hasil pengerjaan.', 401);
+        }
+
+        if (! app(TaskPolicy::class)->executeTask($user, $task)) {
+            return $this->error('Hanya PIC, Co-PIC, atau koordinator berwenang yang dapat menyetor hasil pada tugas ini.', 403);
         }
 
         $validated = $request->validate([
@@ -1014,7 +1291,6 @@ class TaskController extends BaseController
             'file' => 'nullable|file|max:25600',
         ]);
 
-        $user = $request->user() ?? auth('sanctum')->user() ?? $task->pic ?? User::find($task->coordinator_id) ?? User::first();
         $nextVersion = (TaskUpload::where('task_id', $task->id)->max('version_number') ?? 0) + 1;
 
         $fileUrl = $validated['result_design_url'] ?? null;
@@ -1083,13 +1359,23 @@ class TaskController extends BaseController
             'note' => "Hasil karya (v{$nextVersion}) diserahkan: ".($validated['notes'] ?? 'Menunggu review koordinator.'),
         ]);
 
-        // Kirim notifikasi WA progres disetor siap direview jika flag notify_group bernilai true (default: true)
+        $this->recalculateEventProgressSafely($task->event_id);
+
+        // Kirim notifikasi WA progres disetor non-blocking setelah response
         if ($request->boolean('notify_group', true)) {
-            try {
-                app(WhatsappGatewayService::class)->notifyTaskSubmitted($task, $upload);
-            } catch (\Throwable $e) {
-                \Illuminate\Support\Facades\Log::warning('WA notifyTaskSubmitted failed: '.$e->getMessage());
-            }
+            $submittedTaskId = $task->id;
+            $uploadId = $upload->id;
+            dispatch(function () use ($submittedTaskId, $uploadId) {
+                try {
+                    $freshTask = Task::with(['event', 'division', 'pic', 'pics', 'coordinator'])->find($submittedTaskId);
+                    $freshUpload = TaskUpload::find($uploadId);
+                    if ($freshTask) {
+                        app(WhatsappGatewayService::class)->notifyTaskSubmitted($freshTask, $freshUpload);
+                    }
+                } catch (\Throwable $e) {
+                    \Illuminate\Support\Facades\Log::warning('WA notifyTaskSubmitted failed: '.$e->getMessage());
+                }
+            })->afterResponse();
         }
 
         return $this->success(
@@ -1106,7 +1392,7 @@ class TaskController extends BaseController
      */
     public function review(Request $request, string|int $id): JsonResponse
     {
-        $task = Task::with(['event', 'division', 'pic'])->find($id);
+        $task = Task::with(['event', 'division', 'pic', 'pics'])->find($id);
 
         if (! $task) {
             return $this->error('Tugas tidak ditemukan', 404);
@@ -1118,13 +1404,7 @@ class TaskController extends BaseController
             return $this->error('Autentikasi diperlukan untuk menyetujui atau meminta revisi tugas.', 401);
         }
 
-        $userRole = $user->role ?? $user->global_role ?? null;
-
-        // Cek wewenang: super_admin, koordinator_divisi, atau koordinator tugas ini
-        $canReview = in_array($userRole, ['super_admin', 'koordinator_divisi'], true)
-            || (int) $user->id === (int) $task->coordinator_id;
-
-        if (! $canReview) {
+        if (! app(TaskPolicy::class)->manageTask($user, $task)) {
             return $this->error('Hanya koordinator atau admin yang dapat menyetujui atau meminta revisi tugas.', 403);
         }
 
@@ -1147,7 +1427,7 @@ class TaskController extends BaseController
         if ($action === 'need_revision') {
             $task->update([
                 'status' => 'perlu_revisi',
-                'approval_status' => 'rejected',
+                'approval_status' => 'need_revision',
                 'revision_notes' => $validated['revision_notes'],
             ]);
 
@@ -1160,12 +1440,21 @@ class TaskController extends BaseController
                 'note' => 'Catatan revisi: '.$validated['revision_notes'],
             ]);
 
-            // Kirim notifikasi revisi ke grup WA
-            try {
-                app(WhatsappGatewayService::class)->notifyTaskRevisionRequested($task, $validated['revision_notes']);
-            } catch (\Throwable $e) {
-                \Illuminate\Support\Facades\Log::warning('WA notifyTaskRevisionRequested failed: '.$e->getMessage());
-            }
+            $this->recalculateEventProgressSafely($task->event_id);
+
+            // Kirim notifikasi revisi ke grup WA non-blocking
+            $revTaskId = $task->id;
+            $revNotes = $validated['revision_notes'];
+            dispatch(function () use ($revTaskId, $revNotes) {
+                try {
+                    $freshTask = Task::with(['event', 'division', 'pic', 'pics', 'coordinator'])->find($revTaskId);
+                    if ($freshTask) {
+                        app(WhatsappGatewayService::class)->notifyTaskRevisionRequested($freshTask, $revNotes);
+                    }
+                } catch (\Throwable $e) {
+                    \Illuminate\Support\Facades\Log::warning('WA notifyTaskRevisionRequested failed: '.$e->getMessage());
+                }
+            })->afterResponse();
 
             $message = 'Tugas dikembalikan dengan catatan revisi.';
         } else {
@@ -1187,12 +1476,7 @@ class TaskController extends BaseController
             ]);
 
             // Hitung ulang progress event jika terkait event
-            if ($task->event_id) {
-                $totalTasks = Task::where('event_id', $task->event_id)->where('is_archived', false)->count();
-                $approvedTasks = Task::where('event_id', $task->event_id)->where('is_archived', false)->where('status', 'approved')->count();
-                $pct = $totalTasks > 0 ? (int) round(($approvedTasks / $totalTasks) * 100) : 0;
-                Event::where('id', $task->event_id)->update(['progress_percentage' => $pct]);
-            }
+            $this->recalculateEventProgressSafely($task->event_id);
 
             // Simpan ke Bank Referensi jika diizinkan dan memiliki tautan hasil desain
             $saveToRef = $request->boolean('save_to_references', true);
@@ -1219,18 +1503,25 @@ class TaskController extends BaseController
                         $task->subcategory,
                     ])),
                 ]);
+                \Illuminate\Support\Facades\Cache::forget('bantukoor:references_filters');
             }
 
-            // Kirim notifikasi WA approved dan rekap progres event
-            try {
-                $gw = app(WhatsappGatewayService::class);
-                $gw->notifyTaskApproved($task);
-                if ($task->event) {
-                    $gw->notifyEventProgress($task->event->fresh());
+            // Kirim notifikasi WA approved dan rekap progres event non-blocking
+            $approvedTaskId = $task->id;
+            dispatch(function () use ($approvedTaskId) {
+                try {
+                    $freshTask = Task::with(['event', 'division', 'pic', 'pics', 'coordinator'])->find($approvedTaskId);
+                    if ($freshTask) {
+                        $gw = app(WhatsappGatewayService::class);
+                        $gw->notifyTaskApproved($freshTask);
+                        if ($freshTask->event) {
+                            $gw->notifyEventProgress($freshTask->event);
+                        }
+                    }
+                } catch (\Throwable $e) {
+                    \Illuminate\Support\Facades\Log::warning('WA notifyTaskApproved failed: '.$e->getMessage());
                 }
-            } catch (\Throwable $e) {
-                \Illuminate\Support\Facades\Log::warning('WA notifyTaskApproved failed: '.$e->getMessage());
-            }
+            })->afterResponse();
 
             $message = 'Tugas berhasil disetujui (Approved) dan diarsipkan ke Bank Referensi.';
         }
@@ -1256,9 +1547,8 @@ class TaskController extends BaseController
         }
 
         $user = $request->user();
-        if (! in_array($user->role, ['super_admin', 'koordinator_divisi'], true)
-            && (int) $user->id !== (int) $task->coordinator_id) {
-            return $this->error('Hanya koordinator atau admin yang dapat menghapus tugas.', 403);
+        if (! app(TaskPolicy::class)->manageTask($user, $task)) {
+            return $this->error('Hanya koordinator atau admin berwenang yang dapat menghapus tugas.', 403);
         }
 
         // Kirim notifikasi pembatalan ke grup WA
@@ -1268,12 +1558,16 @@ class TaskController extends BaseController
             \Illuminate\Support\Facades\Log::warning('WA notifyTaskCancelled failed: '.$e->getMessage());
         }
 
+        $eventId = $task->event_id;
+
         $task->taskPics()->delete();
         $task->links()->delete();
         $task->checklists()->delete();
         $task->uploads()->delete();
         $task->statusLogs()->delete();
         $task->delete();
+
+        $this->recalculateEventProgressSafely($eventId);
 
         return $this->success(null, 'Tugas berhasil dibatalkan/dihapus');
     }
@@ -2222,6 +2516,7 @@ PROMPT;
             'tasks.*.category' => 'nullable|string|max:100',
             'tasks.*.subcategory' => 'nullable|string|max:100',
             'tasks.*.reference_id' => 'nullable|integer',
+            'tasks.*.checklists' => 'nullable|array',
         ]);
 
         $user = $request->user();
@@ -2238,6 +2533,40 @@ PROMPT;
             $eventRec = Event::find($defaultEventId);
             if ($eventRec?->division_id) {
                 $defaultDivisionId = $eventRec->division_id;
+            }
+        }
+
+        $taskPolicy = app(TaskPolicy::class);
+        if (($defaultEventId || $defaultDivisionId) && ! $taskPolicy->manageTask(
+            $user,
+            null,
+            $defaultEventId ? (int) $defaultEventId : null,
+            $defaultDivisionId ? (int) $defaultDivisionId : null,
+            $defaultType
+        )) {
+            return $this->error('Anda tidak memiliki hak akses untuk membuat bulk job desk pada lingkup tersebut.', 403);
+        }
+
+        foreach ($validated['tasks'] as $item) {
+            $itemType = $item['type'] ?? $defaultType;
+            $itemEventId = $itemType === 'acara' ? ($item['event_id'] ?? $defaultEventId) : null;
+            $itemDivisionId = $item['division_id'] ?? $defaultDivisionId;
+
+            if ($itemType === 'acara' && $itemEventId && empty($item['division_id']) && empty($validated['division_id'])) {
+                $itemEventRec = Event::find($itemEventId);
+                if ($itemEventRec?->division_id) {
+                    $itemDivisionId = $itemEventRec->division_id;
+                }
+            }
+
+            if (! $taskPolicy->manageTask(
+                $user,
+                null,
+                $itemEventId ? (int) $itemEventId : null,
+                $itemDivisionId ? (int) $itemDivisionId : null,
+                $itemType
+            )) {
+                return $this->error('Anda tidak memiliki hak akses untuk membuat salah satu job desk pada lingkup tersebut.', 403);
             }
         }
 
@@ -2328,6 +2657,8 @@ PROMPT;
                     $this->syncTaskLinks($createdTask, $redactionLinks, $designRefLinks, $driveRefLinks);
                 }
 
+                $this->syncTaskChecklists($createdTask, $item['checklists'] ?? null);
+
                 TaskStatusLog::create([
                     'task_id' => $createdTask->id,
                     'from_status' => null,
@@ -2356,6 +2687,8 @@ PROMPT;
             'links',
         ])->whereIn('id', $createdIds)->get();
 
+        $this->recalculateEventProgressSafely(...$createdTasks->pluck('event_id')->all());
+
         $response = [
             'success' => true,
             'message' => count($createdTasks).' job desk berhasil disimpan sekaligus',
@@ -2366,9 +2699,13 @@ PROMPT;
         $sentCount = 0;
         foreach ($createdTasks as $ct) {
             if ($ct->deadline && $ct->status !== 'approved') {
-                $res = app(TaskReminderService::class)->sendInstantReminderForTask($ct);
-                if ($res) {
-                    $sentCount++;
+                try {
+                    $res = app(TaskReminderService::class)->sendInstantReminderForTask($ct);
+                    if ($res) {
+                        $sentCount++;
+                    }
+                } catch (\Throwable $e) {
+                    \Illuminate\Support\Facades\Log::warning('Instant reminder on bulkStore failed: '.$e->getMessage());
                 }
             }
         }
@@ -2378,6 +2715,36 @@ PROMPT;
         }
 
         if ($request->boolean('broadcast_wa') && $createdTasks->isNotEmpty()) {
+            $waDispatch = [
+                'total' => $createdTasks->count(),
+                'sent' => 0,
+                'failed' => 0,
+                'statuses' => [],
+            ];
+            $waService = app(WhatsappGatewayService::class);
+            foreach ($createdTasks as $ct) {
+                try {
+                    $waRes = $waService->notifyTaskCreated($ct);
+                    $waStatus = $waRes['status'] ?? (! empty($waRes['success']) ? 'sent' : 'failed');
+                    $waDispatch['statuses'][] = [
+                        'task_id' => $ct->id,
+                        'status' => $waStatus,
+                    ];
+                    if ($waStatus === 'failed') {
+                        $waDispatch['failed']++;
+                    } else {
+                        $waDispatch['sent']++;
+                    }
+                } catch (\Throwable $e) {
+                    $waDispatch['failed']++;
+                    $waDispatch['statuses'][] = [
+                        'task_id' => $ct->id,
+                        'status' => 'failed',
+                    ];
+                    \Illuminate\Support\Facades\Log::warning('WA bulk notifyTaskCreated failed for task #'.$ct->id.': '.$e->getMessage());
+                }
+            }
+            $response['whatsapp_dispatch'] = $waDispatch;
             $response['whatsapp_preview'] = $createdTasks
                 ->map(fn (Task $t) => $this->buildWhatsappPreview($t))
                 ->implode("\n\n----------------------------------------\n\n");
@@ -2493,15 +2860,18 @@ PROMPT;
         $user = auth('sanctum')->user() ?? $request->user();
         $isCoordinator = false;
         $isPic = false;
+        $canExecute = false;
         $canReview = false;
 
         if ($user) {
-            $userRole = $user->role ?? $user->global_role ?? null;
-            $isCoordinator = ((int) $user->id === (int) $matchedTask->coordinator_id)
-                || in_array($userRole, ['super_admin', 'koordinator_divisi'], true);
+            $taskPolicy = app(TaskPolicy::class);
+            $isCoordinator = $taskPolicy->manageTask($user, $matchedTask);
             $isPic = ((int) $user->id === (int) $matchedTask->pic_id)
                 || $matchedTask->pics->contains('id', $user->id);
+            $canExecute = $taskPolicy->executeTask($user, $matchedTask);
             $canReview = $isCoordinator;
+        } else {
+            $this->sanitizePublicTaskPayload($matchedTask);
         }
 
         return response()->json([
@@ -2511,9 +2881,11 @@ PROMPT;
             'auth_user' => $user ? [
                 'id' => $user->id,
                 'name' => $user->name,
-                'role' => $user->role ?? $user->global_role,
+                'role' => $user->global_role,
+                'global_role' => $user->global_role,
                 'is_coordinator' => $isCoordinator,
                 'is_pic' => $isPic,
+                'can_execute' => $canExecute,
                 'can_review' => $canReview,
             ] : null,
         ]);

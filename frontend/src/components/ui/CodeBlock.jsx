@@ -28,7 +28,7 @@ export default function CodeBlock({
   return (
     <div
       className={cn(
-        'bg-[#0F172A] text-slate-100 border border-slate-900 rounded-none shadow-none overflow-hidden',
+        'w-full max-w-full min-w-0 bg-[#0F172A] text-slate-100 border border-slate-900 rounded-none shadow-none overflow-hidden',
         className
       )}
     >

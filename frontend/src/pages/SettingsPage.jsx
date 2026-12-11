@@ -1,19 +1,26 @@
 import { useEffect, useState } from 'react';
 import {
+  Activity,
+  Bot,
   Check,
   Clock,
+  ExternalLink,
   Eye,
   Globe,
   Key,
+  Lock,
   MessageSquare,
   Paperclip,
+  Play,
   RefreshCw,
   Send,
   Server,
   Settings,
   Shield,
   Sliders,
+  Sparkles,
   Terminal,
+  Trash2,
   Users,
 } from 'lucide-react';
 import {
@@ -52,6 +59,7 @@ import {
 } from '@/components/ui';
 import { useAuth } from '../contexts/AuthContext';
 import api from '../lib/api';
+import { cachedGet } from '../lib/queryCache';
 import { canManageMembers } from '../lib/permissions';
 
 const PROVIDER_OPTIONS = [
@@ -67,8 +75,24 @@ const PROVIDER_OPTIONS = [
 function getLogStatusVariant(status) {
   if (status === 'sent') return 'success';
   if (status === 'simulated') return 'primary';
+  if (status === 'blocked_by_allowlist') return 'warning';
   return 'danger';
 }
+
+function getAiStatusBadgeVariant(uiBadge) {
+  if (uiBadge === 'ACTIVE') return 'success';
+  if (uiBadge === 'READY') return 'primary';
+  if (uiBadge === 'STANDBY') return 'neutral';
+  if (uiBadge === 'RATE LIMITED' || uiBadge === 'NOT CONFIGURED') return 'warning';
+  if (uiBadge === 'DISABLED') return 'outline';
+  return 'danger';
+}
+
+const AI_SIM_PROVIDER_OPTIONS = [
+  { value: 'auto', label: 'Auto Provider Selection (Gemini -> Groq -> Fallback)' },
+  { value: 'gemini', label: 'Test Gemini Saja (Probe/Run Gemini)' },
+  { value: 'groq', label: 'Test Groq Saja (Probe/Run Groq)' },
+];
 
 export default function SettingsPage() {
   const { user } = useAuth();
@@ -97,14 +121,28 @@ export default function SettingsPage() {
     green_api_id_instance: '710722801308',
     green_api_token_instance_masked: '',
     has_green_api_token: false,
-    cron_secret_token: 'bantukoor-cron-2026',
+    cron_secret_token: '',
     cron_url: '',
+    wa_webhook_secret: '',
+    webhook_url: '',
+    groq_api_key_masked: '',
+    has_groq_api_key: false,
+    groq_model: 'openai/gpt-oss-120b',
+    groq_enabled: true,
+    gemini_api_key_masked: '',
+    has_gemini_api_key: false,
+    gemini_model: 'gemini-3.5-flash-lite',
+    gemini_enabled: true,
+    ai_health_check_interval_minutes: 15,
+    ai_overview: null,
     fonnte_token_masked: '',
     has_fonnte_token: false,
-    sandbox_group_id: '',
+    sandbox_group_id: '120363432766465224@g.us',
     division_group_id: '',
     reminder_enabled: true,
     reminder_hour: '12:00',
+    strict_allowlist_enabled: true,
+    allowed_targets: '120363432766465224@g.us',
     events: [],
   });
 
@@ -112,6 +150,23 @@ export default function SettingsPage() {
   const [newGowaPassInput, setNewGowaPassInput] = useState('');
   const [newGreenTokenInput, setNewGreenTokenInput] = useState('');
   const [newTokenInput, setNewTokenInput] = useState('');
+  const [newGroqKeyInput, setNewGroqKeyInput] = useState('');
+  const [newGeminiKeyInput, setNewGeminiKeyInput] = useState('');
+
+  // Dual AI Provider Management States
+  const [testingAiProvider, setTestingAiProvider] = useState(null);
+  const [checkingAllAi, setCheckingAllAi] = useState(false);
+  const [deleteAiKeyTarget, setDeleteAiKeyTarget] = useState(null);
+  const [deletingAiKey, setDeletingAiKey] = useState(false);
+
+  // Simulator Chat Bot 2-Arah State
+  const [botSimMessage, setBotSimMessage] = useState('!bantukoor bantu');
+  const [botSimQuoted, setBotSimQuoted] = useState('');
+  const [botSimGroupId, setBotSimGroupId] = useState('120363432766465224@g.us');
+  const [botSimProviderMode, setBotSimProviderMode] = useState('auto');
+  const [botSimSendToWa, setBotSimSendToWa] = useState(false);
+  const [botSimRunning, setBotSimRunning] = useState(false);
+  const [botSimResult, setBotSimResult] = useState(null);
 
   // Modal Daftar Grup WhatsApp
   const [groupsModalOpen, setGroupsModalOpen] = useState(false);
@@ -151,13 +206,21 @@ export default function SettingsPage() {
     let cancelled = false;
 
     Promise.all([
-      api.get('/settings/whatsapp'),
-      api.get('/whatsapp-logs').catch(() => ({ data: { data: [] } })),
+      cachedGet('/settings/whatsapp', { ttlMs: 10000 }),
+      cachedGet('/whatsapp-logs', { ttlMs: 10000 }).catch(() => ({ data: { data: [] } })),
     ])
       .then(([settingsRes, logsRes]) => {
         if (cancelled) return;
         if (settingsRes?.data?.data) {
-          setSettings(settingsRes.data.data);
+          const loaded = settingsRes.data.data;
+          setSettings({
+            ...loaded,
+            sandbox_group_id: loaded.sandbox_group_id || '120363432766465224@g.us',
+            allowed_targets: loaded.allowed_targets || '120363432766465224@g.us',
+            groq_model: loaded.groq_model || 'openai/gpt-oss-120b',
+            gemini_model: loaded.gemini_model || 'gemini-3.5-flash-lite',
+          });
+          setBotSimGroupId(loaded.sandbox_group_id || '120363432766465224@g.us');
         }
         if (Array.isArray(logsRes?.data?.data)) {
           setLogs(logsRes.data.data);
@@ -225,14 +288,44 @@ export default function SettingsPage() {
     setGroupsLoading(true);
     setGroupNotice(null);
 
+    const params = {
+      provider: settings.provider,
+    };
+
+    if (settings.provider === 'green_api') {
+      if (settings.green_api_url?.trim()) {
+        params.green_api_url = settings.green_api_url.trim();
+      }
+      if (settings.green_api_id_instance?.trim()) {
+        params.green_api_id_instance = settings.green_api_id_instance.trim();
+      }
+      if (newGreenTokenInput.trim()) {
+        params.green_api_token_instance = newGreenTokenInput.trim();
+      }
+    } else if (settings.provider === 'gowa') {
+      if (settings.gowa_base_url?.trim()) {
+        params.gowa_base_url = settings.gowa_base_url.trim();
+      }
+      if (settings.gowa_basic_user?.trim()) {
+        params.gowa_basic_user = settings.gowa_basic_user.trim();
+      }
+      if (settings.gowa_device_id?.trim()) {
+        params.gowa_device_id = settings.gowa_device_id.trim();
+      }
+      if (newGowaPassInput.trim()) {
+        params.gowa_basic_pass = newGowaPassInput.trim();
+      }
+    }
+
     try {
-      const res = await api.get('/settings/whatsapp/groups');
+      const res = await api.get('/settings/whatsapp/groups', { params });
       if (Array.isArray(res?.data?.data)) {
         setGroupsList(res.data.data);
       } else {
         setGroupsList([]);
       }
     } catch (err) {
+      setGroupsList([]);
       setGroupNotice({
         type: 'error',
         text: err.response?.data?.message || 'Gagal memuat daftar grup dari gateway WhatsApp.',
@@ -259,10 +352,18 @@ export default function SettingsPage() {
       green_api_media_url: settings.green_api_media_url,
       green_api_id_instance: settings.green_api_id_instance,
       cron_secret_token: settings.cron_secret_token,
+      wa_webhook_secret: settings.wa_webhook_secret,
+      groq_model: settings.groq_model || 'openai/gpt-oss-120b',
+      groq_enabled: Boolean(settings.groq_enabled),
+      gemini_model: settings.gemini_model || 'gemini-3.5-flash-lite',
+      gemini_enabled: Boolean(settings.gemini_enabled),
+      ai_health_check_interval_minutes: Number(settings.ai_health_check_interval_minutes) || 15,
       sandbox_group_id: settings.sandbox_group_id,
       division_group_id: settings.division_group_id,
       reminder_enabled: settings.reminder_enabled,
       reminder_hour: settings.reminder_hour,
+      strict_allowlist_enabled: Boolean(settings.strict_allowlist_enabled),
+      allowed_targets: settings.allowed_targets,
     };
 
     if (newGowaPassInput.trim()) {
@@ -271,6 +372,14 @@ export default function SettingsPage() {
 
     if (newGreenTokenInput.trim()) {
       payload.green_api_token_instance = newGreenTokenInput.trim();
+    }
+
+    if (newGroqKeyInput.trim()) {
+      payload.groq_api_key = newGroqKeyInput.trim();
+    }
+
+    if (newGeminiKeyInput.trim()) {
+      payload.gemini_api_key = newGeminiKeyInput.trim();
     }
 
     if (newTokenInput.trim()) {
@@ -284,7 +393,9 @@ export default function SettingsPage() {
         setNewGowaPassInput('');
         setNewGreenTokenInput('');
         setNewTokenInput('');
-        const okMsg = 'Pengaturan WhatsApp Gateway dan Reminder Engine berhasil disimpan!';
+        setNewGroqKeyInput('');
+        setNewGeminiKeyInput('');
+        const okMsg = 'Pengaturan WhatsApp Gateway dan AI Provider berhasil disimpan!';
         setNotice({ type: 'success', text: okMsg });
         toast.success(okMsg);
       }
@@ -399,7 +510,116 @@ export default function SettingsPage() {
 
   const computedCronUrl =
     settings.cron_url ||
-    `${window.location.origin}/api/cron/reminders?token=${settings.cron_secret_token || 'bantukoor-cron-2026'}`;
+    (settings.cron_secret_token
+      ? `${window.location.origin}/api/cron/reminders?token=${encodeURIComponent(settings.cron_secret_token)}`
+      : `${window.location.origin}/api/cron/reminders?token=BELUM_DIKONFIGURASI`);
+
+  const computedWebhookUrl =
+    settings.webhook_url ||
+    (settings.wa_webhook_secret
+      ? `${window.location.origin}/api/webhooks/whatsapp/green-api?secret=${encodeURIComponent(settings.wa_webhook_secret)}`
+      : `${window.location.origin}/api/webhooks/whatsapp/green-api?secret=BELUM_DIKONFIGURASI`);
+
+  const handleSimulateBot = async (overrideMessage = null) => {
+    const messageToRun = typeof overrideMessage === 'string' ? overrideMessage : botSimMessage;
+    if (!messageToRun.trim()) {
+      toast.warning('Ketik perintah bot terlebih dahulu.');
+      return;
+    }
+
+    if (typeof overrideMessage === 'string') {
+      setBotSimMessage(overrideMessage);
+    }
+
+    setBotSimRunning(true);
+    setBotSimResult(null);
+
+    try {
+      const res = await api.post('/settings/whatsapp/simulate-bot', {
+        message: messageToRun,
+        quoted_message: botSimQuoted.trim() || null,
+        group_id: botSimGroupId.trim() || '120363432766465224@g.us',
+        provider_mode: botSimProviderMode,
+        dry_run: true,
+        send_to_whatsapp: Boolean(botSimSendToWa),
+      });
+
+      setBotSimResult(res?.data?.data || null);
+      toast.success(
+        botSimSendToWa
+          ? 'Simulasi bot selesai & balasan dikirim ke grup WA.'
+          : 'Simulasi dry-run bot selesai diproses.'
+      );
+      if (botSimSendToWa) {
+        refreshLogsOnly();
+      }
+    } catch (err) {
+      const errMsg = err.response?.data?.message || 'Gagal menjalankan simulator bot WhatsApp.';
+      setBotSimResult({ processed: false, reply: errMsg });
+      toast.error(errMsg);
+    } finally {
+      setBotSimRunning(false);
+    }
+  };
+
+  const handleTestAiProvider = async (provider) => {
+    setTestingAiProvider(provider);
+    try {
+      const res = await api.post('/settings/ai/test-provider', { provider });
+      const data = res?.data?.data;
+      if (data?.ai_overview) {
+        setSettings((prev) => ({ ...prev, ai_overview: data.ai_overview }));
+      }
+      if (data?.probe?.success) {
+        toast.success(res?.data?.message || `Koneksi ${provider.toUpperCase()} siap.`);
+      } else {
+        toast.warning(data?.probe?.error || res?.data?.message || `Koneksi ${provider.toUpperCase()} gagal.`);
+      }
+    } catch (err) {
+      toast.error(err.response?.data?.message || `Gagal menguji provider ${provider.toUpperCase()}.`);
+    } finally {
+      setTestingAiProvider(null);
+    }
+  };
+
+  const handleCheckAllAiProviders = async () => {
+    setCheckingAllAi(true);
+    try {
+      const res = await api.post('/settings/ai/check-all');
+      const data = res?.data?.data;
+      if (data?.ai_overview) {
+        setSettings((prev) => ({ ...prev, ai_overview: data.ai_overview }));
+      }
+      toast.success(res?.data?.message || 'Pemeriksaan seluruh provider AI selesai.');
+    } catch (err) {
+      toast.error(err.response?.data?.message || 'Gagal memeriksa kesehatan provider AI.');
+    } finally {
+      setCheckingAllAi(false);
+    }
+  };
+
+  const handleConfirmDeleteAiKey = async () => {
+    if (!deleteAiKeyTarget) return;
+    setDeletingAiKey(true);
+    try {
+      const res = await api.delete('/settings/ai/key', {
+        data: { provider: deleteAiKeyTarget },
+      });
+      const data = res?.data?.data;
+      setSettings((prev) => ({
+        ...prev,
+        [`has_${deleteAiKeyTarget}_api_key`]: false,
+        [`${deleteAiKeyTarget}_api_key_masked`]: null,
+        ai_overview: data?.ai_overview || prev.ai_overview,
+      }));
+      toast.success(res?.data?.message || `API Key ${deleteAiKeyTarget.toUpperCase()} dihapus.`);
+      setDeleteAiKeyTarget(null);
+    } catch (err) {
+      toast.error(err.response?.data?.message || 'Gagal menghapus API key AI.');
+    } finally {
+      setDeletingAiKey(false);
+    }
+  };
 
   const testTargetOptions = [
     {
@@ -446,7 +666,7 @@ export default function SettingsPage() {
   }
 
   return (
-    <div className="space-y-8">
+    <div className="space-y-8 min-w-0">
       {/* Header Halaman */}
       <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-4 border-b border-slate-200 pb-5">
         <div>
@@ -509,11 +729,10 @@ export default function SettingsPage() {
               </Text>
               <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
                 <label
-                  className={`p-4 border cursor-pointer flex items-start gap-3 transition-colors ${
-                    settings.env_mode === 'sandbox'
-                      ? 'border-amber-500 bg-amber-50/50'
-                      : 'border-slate-200 bg-white hover:border-slate-400'
-                  }`}
+                  className={`p-4 border cursor-pointer flex items-start gap-3 transition-colors ${settings.env_mode === 'sandbox'
+                    ? 'border-amber-500 bg-amber-50/50'
+                    : 'border-slate-200 bg-white hover:border-slate-400'
+                    }`}
                 >
                   <input
                     type="radio"
@@ -537,11 +756,10 @@ export default function SettingsPage() {
                 </label>
 
                 <label
-                  className={`p-4 border cursor-pointer flex items-start gap-3 transition-colors ${
-                    settings.env_mode === 'production'
-                      ? 'border-[#0C8C5E] bg-[#0C8C5E]/5'
-                      : 'border-slate-200 bg-white hover:border-slate-400'
-                  }`}
+                  className={`p-4 border cursor-pointer flex items-start gap-3 transition-colors ${settings.env_mode === 'production'
+                    ? 'border-[#0C8C5E] bg-[#0C8C5E]/5'
+                    : 'border-slate-200 bg-white hover:border-slate-400'
+                    }`}
                 >
                   <input
                     type="radio"
@@ -578,10 +796,10 @@ export default function SettingsPage() {
                     settings.provider === 'green_api'
                       ? 'Menggunakan gateway Green-API (green-api.com). Gratis tanpa watermark, mendukung kirim teks, file/dokumen/gambar, dan penarikan daftar grup otomatis.'
                       : settings.provider === 'gowa'
-                      ? 'Menggunakan server VPS mandiri (go-whatsapp-web-multidevice). Gratis, tanpa batas kuota harian, dan mendukung penarikan daftar grup.'
-                      : settings.provider === 'fonnte'
-                      ? 'Menggunakan layanan cloud pihak ketiga Fonnte API dengan kuota pesan berbayar/terbatas.'
-                      : 'Seluruh pesan hanya dicatat di tabel riwayat log lokal tanpa dikirimkan ke WhatsApp.'
+                        ? 'Menggunakan server VPS mandiri (go-whatsapp-web-multidevice). Gratis, tanpa batas kuota harian, dan mendukung penarikan daftar grup.'
+                        : settings.provider === 'fonnte'
+                          ? 'Menggunakan layanan cloud pihak ketiga Fonnte API dengan kuota pesan berbayar/terbatas.'
+                          : 'Seluruh pesan hanya dicatat di tabel riwayat log lokal tanpa dikirimkan ke WhatsApp.'
                   }
                 />
               </div>
@@ -602,7 +820,7 @@ export default function SettingsPage() {
                   />
 
                   <div className="space-y-1.5">
-                    <div className="flex items-center justify-between gap-2">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
                       <span className="text-[10px] font-mono uppercase tracking-wider font-bold text-slate-700 flex items-center gap-1.5">
                         <Key className="size-3.5 text-[#0C8C5E]" />
                         <span>API Token Instance Green-API</span>
@@ -686,7 +904,7 @@ export default function SettingsPage() {
                   />
 
                   <div className="space-y-1.5">
-                    <div className="flex items-center justify-between gap-2">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
                       <span className="text-[10px] font-mono uppercase tracking-wider font-bold text-slate-700 flex items-center gap-1.5">
                         <Key className="size-3.5 text-[#0C8C5E]" />
                         <span>HTTP Basic Auth Password</span>
@@ -764,6 +982,38 @@ export default function SettingsPage() {
                   hint="ID grup resmi Divisi Humas & Media Kreatif (digunakan untuk tugas divisi atau jika acara belum diatur)."
                 />
               </div>
+
+              {/* Penguncian Strict Allowlist Grup WhatsApp */}
+              <div className="p-4 border-2 border-slate-900 bg-amber-50/50 space-y-3">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div className="flex items-center gap-2">
+                    <Lock className="size-4 text-[#F97316]" />
+                    <span className="text-xs font-bold text-slate-900">
+                      Strict WhatsApp Allowlist Lock (Proteksi Kuota Uji Coba)
+                    </span>
+                  </div>
+                  <Badge variant={settings.strict_allowlist_enabled ? 'warning' : 'neutral'}>
+                    {settings.strict_allowlist_enabled ? 'TERKUNCI' : 'NONAKTIF'}
+                  </Badge>
+                </div>
+
+                <Checkbox
+                  checked={Boolean(settings.strict_allowlist_enabled)}
+                  onChange={(checked) =>
+                    setSettings({ ...settings, strict_allowlist_enabled: checked })
+                  }
+                  label="Kunci seluruh pengiriman pesan & file hanya ke grup allowlist (blokir grup lain & japri @c.us)"
+                />
+
+                <Input
+                  label="Daftar ID Grup Allowlist (@g.us, pisahkan koma jika lebih dari satu)"
+                  value={settings.allowed_targets || ''}
+                  onChange={(e) => setSettings({ ...settings, allowed_targets: e.target.value })}
+                  placeholder="120363432766465224@g.us"
+                  className="font-mono tabular-nums"
+                  hint="Setiap upaya kirim di luar daftar ini otomatis ditolak dan dicatat sebagai blocked_by_allowlist di log."
+                />
+              </div>
             </div>
 
             {/* Pengaturan Cron Reminder Harian & URL HTTP Cron */}
@@ -806,50 +1056,112 @@ export default function SettingsPage() {
                 </Text>
               </div>
 
-              <Divider label="URL Pemicu HTTP Cron" />
+              {settings.is_super_admin && (
+                <>
+                  <Divider label="URL Pemicu HTTP Cron" />
 
-              {/* Kotak URL Pemicu HTTP Cron Eksternal */}
-              <div className="space-y-3">
-                <div className="flex items-center gap-1.5 text-[10px] font-mono uppercase tracking-wider font-bold text-slate-700">
-                  <Globe className="size-3.5 text-[#0C8C5E]" />
-                  <span>URL Pemicu HTTP Cron Job (Cron-Job.org / cPanel / Webhook)</span>
-                </div>
-                <Text variant="muted" className="text-[11px]">
-                  Gunakan URL ini di layanan seperti <strong>cron-job.org</strong>, EasyCron, atau
-                  cPanel untuk memicu reminder harian otomatis tepat pukul 12.00 WITA.
-                </Text>
+                  {/* Kotak URL Pemicu HTTP Cron Eksternal */}
+                  <div className="space-y-3 min-w-0">
+                    <div className="flex items-center gap-1.5 text-[10px] font-mono uppercase tracking-wider font-bold text-slate-700">
+                      <Globe className="size-3.5 text-[#0C8C5E]" />
+                      <span>URL Pemicu HTTP Cron Job (Cron-Job.org / cPanel / Webhook)</span>
+                    </div>
+                    <Text variant="muted" className="text-[11px]">
+                      Gunakan URL ini di layanan seperti <strong>cron-job.org</strong>, EasyCron, atau
+                      cPanel untuk memicu reminder harian otomatis tepat pukul 12.00 WITA.
+                    </Text>
 
-                <div className="flex flex-col sm:flex-row items-stretch sm:items-center gap-2">
-                  <div className="flex-1 bg-white border border-slate-300 px-3 py-2 text-xs font-mono text-slate-800 break-all select-all">
-                    {computedCronUrl}
+                    <div className="flex flex-col sm:flex-row items-stretch sm:items-center gap-2 min-w-0">
+                      <div className="flex-1 min-w-0 bg-white border border-slate-300 px-3 py-2 text-xs font-mono text-slate-800 break-all select-all">
+                        {computedCronUrl}
+                      </div>
+                      <CopyButton
+                        value={computedCronUrl}
+                        label="Salin URL Cron"
+                        copiedLabel="URL Cron Tersalin"
+                        variant="black"
+                        size="md"
+                        onCopied={() => toast.success('URL Cron berhasil disalin ke clipboard!')}
+                      />
+                    </div>
+
+                    <div className="grid grid-cols-1 md:grid-cols-2 gap-4 items-end pt-1 [&>*]:min-w-0">
+                      <Input
+                        label="Secret Token Cron (Proteksi Endpoint)"
+                        value={settings.cron_secret_token || ''}
+                        onChange={(e) => setSettings({ ...settings, cron_secret_token: e.target.value })}
+                        placeholder="bantukoor-cron-2026"
+                        className="font-mono"
+                      />
+
+                      <CodeBlock
+                        title="Contoh Pemicu cPanel / Terminal"
+                        language="bash"
+                        code={`curl -s -X POST "${computedCronUrl}"`}
+                        onCopied={() => toast.success('Perintah cURL tersalin!')}
+                      />
+                    </div>
                   </div>
-                  <CopyButton
-                    value={computedCronUrl}
-                    label="Salin URL Cron"
-                    copiedLabel="URL Cron Tersalin"
-                    variant="black"
-                    size="md"
-                    onCopied={() => toast.success('URL Cron berhasil disalin ke clipboard!')}
-                  />
-                </div>
 
-                <div className="grid grid-cols-1 md:grid-cols-2 gap-4 items-end pt-1">
-                  <Input
-                    label="Secret Token Cron (Proteksi Endpoint)"
-                    value={settings.cron_secret_token || ''}
-                    onChange={(e) => setSettings({ ...settings, cron_secret_token: e.target.value })}
-                    placeholder="bantukoor-cron-2026"
-                    className="font-mono"
-                  />
+                  <Divider label="Webhook Bot 2-Arah Green-API & Secret" />
 
-                  <CodeBlock
-                    title="Contoh Pemicu cPanel / Terminal"
-                    language="bash"
-                    code={`curl -s -X POST "${computedCronUrl}"`}
-                    onCopied={() => toast.success('Perintah cURL tersalin!')}
-                  />
-                </div>
-              </div>
+                  {/* Konfigurasi Webhook Green-API */}
+                  <div className="space-y-4 min-w-0">
+                    <div className="flex items-center gap-1.5 text-[10px] font-mono uppercase tracking-wider font-bold text-slate-700">
+                      <Sparkles className="size-3.5 text-[#F97316]" />
+                      <span>Endpoint Webhook Green-API (Untuk Bot 2-Arah HTTPS cPanel)</span>
+                    </div>
+                    <Text variant="muted" className="text-[11px]">
+                      Pasang URL berikut pada dashboard Green-API (Notifications &gt; Incoming
+                      Webhook URL) setelah deploy ke server HTTPS agar perintah <code>!bantukoor</code>{' '}
+                      / <code>!bk</code> dan tanya-jawab AI aktif di grup.
+                    </Text>
+
+                    <div className="flex flex-col sm:flex-row items-stretch sm:items-center gap-2 min-w-0">
+                      <div className="flex-1 min-w-0 bg-white border border-slate-300 px-3 py-2 text-xs font-mono text-slate-800 break-all select-all">
+                        {computedWebhookUrl}
+                      </div>
+                      <CopyButton
+                        value={computedWebhookUrl}
+                        label="Salin URL Webhook"
+                        copiedLabel="Webhook Tersalin"
+                        variant="black"
+                        size="md"
+                        onCopied={() => toast.success('URL Webhook Green-API berhasil disalin!')}
+                      />
+                    </div>
+
+                    <div className="grid grid-cols-1 md:grid-cols-2 gap-4 pt-1 [&>*]:min-w-0">
+                      <Input
+                        label="Secret Token Webhook"
+                        value={settings.wa_webhook_secret || ''}
+                        onChange={(e) =>
+                          setSettings({ ...settings, wa_webhook_secret: e.target.value })
+                        }
+                        placeholder="bantukoor-webhook-2026"
+                        className="font-mono"
+                        hint="Dikirim via ?secret=... atau header X-Webhook-Secret."
+                      />
+
+                      <Input
+                        type="number"
+                        min={5}
+                        max={1440}
+                        label="Interval Health Check AI (Menit)"
+                        value={settings.ai_health_check_interval_minutes ?? 15}
+                        onChange={(e) =>
+                          setSettings({
+                            ...settings,
+                            ai_health_check_interval_minutes: e.target.value,
+                          })
+                        }
+                        className="font-mono tabular-nums"
+                        hint="Default: 15 menit via php artisan ai:health-check."
+                      />
+                    </div>
+                  </div>
+                </>
+              )}
             </div>
 
             {/* Ringkasan Status Grup Tiap Acara */}
@@ -923,6 +1235,354 @@ export default function SettingsPage() {
         </CardContent>
       </Card>
 
+      {/* SECTION 1B: AI ASSISTANT & PROVIDER MANAGEMENT (GEMINI + GROQ DUAL ARCHITECTURE) */}
+      {user?.global_role === 'super_admin' && (
+        <Card>
+          <CardHeader className="bg-slate-50 flex flex-wrap items-center justify-between gap-2">
+            <CardTitle className="flex items-center gap-2 text-xs font-mono uppercase tracking-wider">
+              <Sparkles className="size-4 text-[#F97316]" />
+              <span>AI Assistant &amp; Provider Management (Gemini + Groq Failover)</span>
+            </CardTitle>
+            <div className="flex items-center gap-2">
+              <Badge variant="primary">
+                ACTIVE:{' '}
+                {(settings.ai_overview?.active_provider || 'NONE').toUpperCase()}
+              </Badge>
+              <Button
+                type="button"
+                variant="black"
+                size="sm"
+                onClick={handleCheckAllAiProviders}
+                loading={checkingAllAi}
+                leftIcon={<Activity className="size-3.5 text-[#0C8C5E]" />}
+              >
+                Check All Providers
+              </Button>
+            </div>
+          </CardHeader>
+
+          <CardContent className="p-6 space-y-6">
+            {/* Overview Status Grid */}
+            <div className="grid grid-cols-2 md:grid-cols-4 gap-3 bg-slate-50 border border-slate-200 p-4 text-xs">
+              <div>
+                <Text variant="label" className="text-[10px]">Preferred Provider</Text>
+                <div className="font-mono font-bold text-slate-900 mt-0.5 uppercase">
+                  {settings.ai_overview?.preferred_provider || 'gemini'}
+                </div>
+              </div>
+              <div>
+                <Text variant="label" className="text-[10px]">Active Provider</Text>
+                <div className="font-mono font-bold text-[#0C8C5E] mt-0.5 uppercase">
+                  {settings.ai_overview?.active_provider || 'NONE (NON-AI FALLBACK)'}
+                </div>
+              </div>
+              <div>
+                <Text variant="label" className="text-[10px]">Fallback Provider</Text>
+                <div className="font-mono font-bold text-slate-800 mt-0.5 uppercase">
+                  {settings.ai_overview?.fallback_provider || '-'}
+                </div>
+              </div>
+              <div>
+                <Text variant="label" className="text-[10px]">Last Successful Provider</Text>
+                <div className="font-mono font-bold text-slate-800 mt-0.5 uppercase">
+                  {settings.ai_overview?.last_successful_provider || '-'}
+                </div>
+              </div>
+              <div>
+                <Text variant="label" className="text-[10px]">Automatic Failover</Text>
+                <div className="font-mono font-bold text-[#0C8C5E] mt-0.5">AKTIF</div>
+              </div>
+              <div>
+                <Text variant="label" className="text-[10px]">Automatic Recovery</Text>
+                <div className="font-mono font-bold text-[#0C8C5E] mt-0.5">AKTIF</div>
+              </div>
+              <div>
+                <Text variant="label" className="text-[10px]">Health Check Interval</Text>
+                <div className="font-mono font-bold text-slate-900 mt-0.5 tabular-nums">
+                  Setiap {settings.ai_overview?.health_check_interval_minutes || 15} Menit
+                </div>
+              </div>
+              <div>
+                <Text variant="label" className="text-[10px]">Last Health Check</Text>
+                <div className="font-mono text-[11px] text-slate-700 mt-0.5 tabular-nums">
+                  {settings.ai_overview?.last_health_check
+                    ? new Date(settings.ai_overview.last_health_check).toLocaleString('id-ID')
+                    : 'Belum pernah dijalankan'}
+                </div>
+              </div>
+            </div>
+
+            {!settings.has_gemini_api_key && (
+              <Alert variant="info" title="Status Gemini Opsional">
+                Gemini belum dikonfigurasi. Groq digunakan sebagai provider aktif apabila tersedia.
+              </Alert>
+            )}
+
+            <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
+              {/* GEMINI PANEL */}
+              <div className="border-2 border-slate-900 bg-white p-4 space-y-4">
+                <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-200 pb-3">
+                  <div className="flex items-center gap-2">
+                    <Sparkles className="size-4 text-[#0C8C5E]" />
+                    <span className="text-xs font-mono font-bold uppercase text-slate-900">
+                      Google Gemini AI (Preferred)
+                    </span>
+                  </div>
+                  <div className="flex items-center gap-2">
+                    <Badge
+                      variant={getAiStatusBadgeVariant(
+                        settings.ai_overview?.providers?.gemini?.ui_badge || 'NOT CONFIGURED'
+                      )}
+                    >
+                      {settings.ai_overview?.providers?.gemini?.ui_badge || 'NOT CONFIGURED'}
+                    </Badge>
+                    <a
+                      href="https://aistudio.google.com/apikey"
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      className="text-[11px] font-mono text-[#0C8C5E] hover:underline inline-flex items-center gap-1"
+                    >
+                      <span>Get Gemini API Key</span>
+                      <ExternalLink className="size-3" />
+                    </a>
+                  </div>
+                </div>
+
+                <Checkbox
+                  checked={Boolean(settings.gemini_enabled)}
+                  onChange={(checked) => setSettings({ ...settings, gemini_enabled: checked })}
+                  label="Aktifkan Provider Gemini AI"
+                />
+
+                <div className="space-y-1.5">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <Text variant="label" className="text-[10px]">Gemini API Key</Text>
+                    <Badge variant={settings.has_gemini_api_key ? 'success' : 'warning'}>
+                      {settings.has_gemini_api_key
+                        ? `TERSIMPAN (${settings.gemini_api_key_masked || '••••••••'})`
+                        : 'BELUM TERISI'}
+                    </Badge>
+                  </div>
+                  <Input
+                    type="password"
+                    value={newGeminiKeyInput}
+                    onChange={(e) => setNewGeminiKeyInput(e.target.value)}
+                    placeholder="AIza... (kosongkan jika tidak mengubah)"
+                    className="font-mono"
+                  />
+                </div>
+
+                <Input
+                  label="Gemini Model"
+                  value={settings.gemini_model || ''}
+                  onChange={(e) => setSettings({ ...settings, gemini_model: e.target.value })}
+                  placeholder="gemini-3.5-flash-lite"
+                  className="font-mono"
+                />
+
+                <div className="grid grid-cols-3 gap-2 bg-slate-50 border border-slate-200 p-2.5 text-[11px] font-mono">
+                  <div>
+                    <div className="text-[10px] text-slate-500 uppercase">Health</div>
+                    <div className="font-bold text-slate-900">
+                      {settings.ai_overview?.providers?.gemini?.status || 'UNKNOWN'}
+                    </div>
+                  </div>
+                  <div>
+                    <div className="text-[10px] text-slate-500 uppercase">Latency</div>
+                    <div className="font-bold text-slate-900 tabular-nums">
+                      {settings.ai_overview?.providers?.gemini?.response_latency != null
+                        ? `${settings.ai_overview.providers.gemini.response_latency} ms`
+                        : '-'}
+                    </div>
+                  </div>
+                  <div>
+                    <div className="text-[10px] text-slate-500 uppercase">Last Check</div>
+                    <div className="text-slate-700 truncate">
+                      {settings.ai_overview?.providers?.gemini?.last_checked_at
+                        ? new Date(
+                          settings.ai_overview.providers.gemini.last_checked_at
+                        ).toLocaleTimeString('id-ID')
+                        : '-'}
+                    </div>
+                  </div>
+                </div>
+
+                {settings.ai_overview?.providers?.gemini?.last_successful_request && (
+                  <Text variant="mono" className="text-[10px] text-slate-500">
+                    Last Success:{' '}
+                    {new Date(
+                      settings.ai_overview.providers.gemini.last_successful_request
+                    ).toLocaleString('id-ID')}
+                  </Text>
+                )}
+
+                {settings.ai_overview?.providers?.gemini?.sanitized_error && (
+                  <Alert variant="warning">
+                    {settings.ai_overview.providers.gemini.sanitized_error}
+                  </Alert>
+                )}
+
+                <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
+                  <Button
+                    type="button"
+                    variant="white"
+                    size="sm"
+                    onClick={() => handleTestAiProvider('gemini')}
+                    loading={testingAiProvider === 'gemini'}
+                    leftIcon={<Activity className="size-3.5 text-[#0C8C5E]" />}
+                  >
+                    Test Connection
+                  </Button>
+
+                  {settings.has_gemini_api_key && (
+                    <Button
+                      type="button"
+                      variant="danger"
+                      size="sm"
+                      onClick={() => setDeleteAiKeyTarget('gemini')}
+                      leftIcon={<Trash2 className="size-3.5" />}
+                    >
+                      Hapus Key
+                    </Button>
+                  )}
+                </div>
+              </div>
+
+              {/* GROQ PANEL */}
+              <div className="border-2 border-slate-900 bg-white p-4 space-y-4">
+                <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-200 pb-3">
+                  <div className="flex items-center gap-2">
+                    <Server className="size-4 text-[#F97316]" />
+                    <span className="text-xs font-mono font-bold uppercase text-slate-900">
+                      Groq AI (Fallback / Active)
+                    </span>
+                  </div>
+                  <Badge
+                    variant={getAiStatusBadgeVariant(
+                      settings.ai_overview?.providers?.groq?.ui_badge || 'UNKNOWN'
+                    )}
+                  >
+                    {settings.ai_overview?.providers?.groq?.ui_badge || 'STANDBY'}
+                  </Badge>
+                </div>
+
+                <Checkbox
+                  checked={Boolean(settings.groq_enabled)}
+                  onChange={(checked) => setSettings({ ...settings, groq_enabled: checked })}
+                  label="Aktifkan Provider Groq AI"
+                />
+
+                <div className="space-y-1.5">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <Text variant="label" className="text-[10px]">Groq AI API Key</Text>
+                    <Badge variant={settings.has_groq_api_key ? 'success' : 'warning'}>
+                      {settings.has_groq_api_key
+                        ? `TERSIMPAN (${settings.groq_api_key_masked || '••••••••'})`
+                        : 'BELUM TERISI'}
+                    </Badge>
+                  </div>
+                  <Input
+                    type="password"
+                    value={newGroqKeyInput}
+                    onChange={(e) => setNewGroqKeyInput(e.target.value)}
+                    placeholder="gsk_... (kosongkan jika tidak mengubah)"
+                    className="font-mono"
+                  />
+                </div>
+
+                <Input
+                  label="Groq Model"
+                  value={settings.groq_model || ''}
+                  onChange={(e) => setSettings({ ...settings, groq_model: e.target.value })}
+                  placeholder="openai/gpt-oss-120b"
+                  className="font-mono"
+                />
+
+                <div className="grid grid-cols-3 gap-2 bg-slate-50 border border-slate-200 p-2.5 text-[11px] font-mono">
+                  <div>
+                    <div className="text-[10px] text-slate-500 uppercase">Health</div>
+                    <div className="font-bold text-slate-900">
+                      {settings.ai_overview?.providers?.groq?.status || 'UNKNOWN'}
+                    </div>
+                  </div>
+                  <div>
+                    <div className="text-[10px] text-slate-500 uppercase">Latency</div>
+                    <div className="font-bold text-slate-900 tabular-nums">
+                      {settings.ai_overview?.providers?.groq?.response_latency != null
+                        ? `${settings.ai_overview.providers.groq.response_latency} ms`
+                        : '-'}
+                    </div>
+                  </div>
+                  <div>
+                    <div className="text-[10px] text-slate-500 uppercase">Last Check</div>
+                    <div className="text-slate-700 truncate">
+                      {settings.ai_overview?.providers?.groq?.last_checked_at
+                        ? new Date(
+                          settings.ai_overview.providers.groq.last_checked_at
+                        ).toLocaleTimeString('id-ID')
+                        : '-'}
+                    </div>
+                  </div>
+                </div>
+
+                {settings.ai_overview?.providers?.groq?.last_successful_request && (
+                  <Text variant="mono" className="text-[10px] text-slate-500">
+                    Last Success:{' '}
+                    {new Date(
+                      settings.ai_overview.providers.groq.last_successful_request
+                    ).toLocaleString('id-ID')}
+                  </Text>
+                )}
+
+                {settings.ai_overview?.providers?.groq?.sanitized_error && (
+                  <Alert variant="warning">
+                    {settings.ai_overview.providers.groq.sanitized_error}
+                  </Alert>
+                )}
+
+                <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
+                  <Button
+                    type="button"
+                    variant="white"
+                    size="sm"
+                    onClick={() => handleTestAiProvider('groq')}
+                    loading={testingAiProvider === 'groq'}
+                    leftIcon={<Activity className="size-3.5 text-[#F97316]" />}
+                  >
+                    Test Connection
+                  </Button>
+
+                  {settings.has_groq_api_key && (
+                    <Button
+                      type="button"
+                      variant="danger"
+                      size="sm"
+                      onClick={() => setDeleteAiKeyTarget('groq')}
+                      leftIcon={<Trash2 className="size-3.5" />}
+                    >
+                      Hapus Key
+                    </Button>
+                  )}
+                </div>
+              </div>
+            </div>
+
+            <div className="flex justify-end pt-2 border-t border-slate-200">
+              <Button
+                type="button"
+                variant="primary"
+                size="sm"
+                onClick={handleSaveSettings}
+                loading={saving}
+                leftIcon={<Check className="size-3.5" />}
+              >
+                Simpan Konfigurasi AI Provider
+              </Button>
+            </div>
+          </CardContent>
+        </Card>
+      )}
+
       {/* SECTION 2: SIMULASI REMINDER ENGINE (H-7 S.D. OVERDUE) */}
       <Card>
         <CardHeader className="bg-slate-50 flex flex-wrap items-center justify-between gap-2">
@@ -964,7 +1624,8 @@ export default function SettingsPage() {
               size="md"
               onClick={() => handleRunReminder(true)}
               loading={runningReminder}
-              leftIcon={<Terminal className="size-4" />}
+              leftIcon={<Terminal className="size-4 shrink-0" />}
+              className="whitespace-normal text-left sm:text-center min-h-9 h-auto py-2 max-w-full"
             >
               Pratinjau Reminder (Dry Run - Tanpa Kirim)
             </Button>
@@ -975,7 +1636,8 @@ export default function SettingsPage() {
                 size="md"
                 onClick={() => setLiveReminderConfirmOpen(true)}
                 loading={runningReminder}
-                leftIcon={<Send className="size-4" />}
+                leftIcon={<Send className="size-4 shrink-0" />}
+                className="whitespace-normal text-left sm:text-center min-h-9 h-auto py-2 max-w-full"
               >
                 Jalankan & Kirim Reminder Sekarang (Live Dispatch)
               </Button>
@@ -1047,6 +1709,173 @@ export default function SettingsPage() {
           )}
         </CardContent>
       </Card>
+
+      {/* SECTION 2B: SIMULATOR CHAT BOT WA 2-ARAH (!bantukoor + GROQ AI) */}
+      {user?.global_role === 'super_admin' && (
+        <Card>
+          <CardHeader className="bg-slate-50 flex flex-wrap items-center justify-between gap-2">
+            <CardTitle className="flex items-center gap-2 text-xs font-mono uppercase tracking-wider">
+              <Bot className="size-4 text-[#0C8C5E]" />
+              <span>Simulator Chat Bot WA 2-Arah (!bantukoor / !bk &amp; Groq AI)</span>
+            </CardTitle>
+            <Badge variant="primary">SUPER ADMIN LAB</Badge>
+          </CardHeader>
+
+          <CardContent className="p-6 space-y-5">
+            <Alert variant="info" title="Uji Coba Lokal Tanpa HTTPS Webhook">
+              Jalankan parser perintah <code>!bantukoor</code> / <code>!bk</code>, simulasi reply
+              pesan reminder berpola <code>#ID</code>, hingga tanya-jawab <strong>Groq AI</strong>{' '}
+              secara lokal. Centang opsi kirim ke WA bila ingin menembak balasan langsung ke grup
+              sandbox Green-API.
+            </Alert>
+
+            {/* Tombol Preset Perintah Cepat */}
+            <div className="space-y-2">
+              <Text variant="label">Preset Perintah Cepat</Text>
+              <div className="flex flex-wrap gap-2">
+                {[
+                  '!bantukoor bantu',
+                  '!bantukoor tugas saya',
+                  '!bantukoor briefing',
+                  '!bantukoor tanya jadwal dan tugas saya',
+                ].map((preset) => (
+                  <Button
+                    key={preset}
+                    type="button"
+                    variant="white"
+                    size="sm"
+                    onClick={() => handleSimulateBot(preset)}
+                    disabled={botSimRunning}
+                    className="font-mono text-xs"
+                  >
+                    {preset}
+                  </Button>
+                ))}
+              </div>
+            </div>
+
+            <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
+              <Input
+                label="Pesan / Perintah Bot"
+                value={botSimMessage}
+                onChange={(e) => setBotSimMessage(e.target.value)}
+                placeholder="!bantukoor status #14 in_progress"
+                className="font-mono"
+              />
+
+              <Select
+                label="Mode Seleksi Provider AI"
+                value={botSimProviderMode}
+                onChange={(e) => setBotSimProviderMode(e.target.value)}
+                options={AI_SIM_PROVIDER_OPTIONS}
+              />
+
+              <Input
+                label="ID Grup WhatsApp Simulasi (@g.us)"
+                value={botSimGroupId}
+                onChange={(e) => setBotSimGroupId(e.target.value)}
+                placeholder="120363432766465224@g.us"
+                className="font-mono tabular-nums"
+              />
+            </div>
+
+            <Textarea
+              label="Simulasi Pesan Bot yang Di-Reply (Opsional — untuk uji ekstrak otomatis #ID)"
+              rows={2}
+              value={botSimQuoted}
+              onChange={(e) => setBotSimQuoted(e.target.value)}
+              placeholder="Contoh: 1. *#14* Desain Poster Seminar [H-1]"
+              className="font-mono"
+            />
+
+            <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3 pt-1">
+              <Checkbox
+                checked={Boolean(botSimSendToWa)}
+                onChange={setBotSimSendToWa}
+                label="Kirim juga balasan bot ke grup WhatsApp asli via Green-API (terproteksi Strict Allowlist)"
+              />
+
+              <Button
+                type="button"
+                variant="black"
+                size="md"
+                onClick={() => handleSimulateBot()}
+                loading={botSimRunning}
+                leftIcon={<Play className="size-3.5 text-[#F97316]" />}
+              >
+                Jalankan Simulasi Bot
+              </Button>
+            </div>
+
+            {botSimResult && (
+              <div className="border border-slate-300 bg-slate-50/70 p-4 space-y-3">
+                <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-200 pb-2">
+                  <div className="flex flex-wrap items-center gap-2 text-xs font-mono">
+                    <Badge variant={botSimResult.processed ? 'success' : 'warning'}>
+                      {botSimResult.command || 'simulasi'}
+                    </Badge>
+                    {botSimResult.is_dry_run !== false && (
+                      <Badge variant="outline">DRY-RUN (AMAN TANPA MUTASI DB)</Badge>
+                    )}
+                    <span className="text-slate-700">
+                      Konteks: <strong>{botSimResult.context_name || '-'}</strong>
+                    </span>
+                    {botSimResult.provider && (
+                      <Badge variant="primary">
+                        AI: {String(botSimResult.provider).toUpperCase()}
+                        {botSimResult.model ? ` (${botSimResult.model})` : ''}
+                      </Badge>
+                    )}
+                    {botSimResult.latency_ms != null && (
+                      <Badge variant="neutral">{botSimResult.latency_ms} ms</Badge>
+                    )}
+                    {botSimResult.failover_occurred && (
+                      <Badge variant="warning">FAILOVER TERJADI</Badge>
+                    )}
+                    {botSimResult.quoted_task_id && (
+                      <Badge variant="neutral">Quoted Task: #{botSimResult.quoted_task_id}</Badge>
+                    )}
+                    {botSimResult.sent_to_whatsapp && (
+                      <Badge variant="primary">
+                        WA Delivery: {botSimResult.whatsapp_delivery?.status || 'processed'}
+                      </Badge>
+                    )}
+                  </div>
+
+                  <CopyButton
+                    value={botSimResult.reply || ''}
+                    label="Salin Balasan"
+                    copiedLabel="Tersalin!"
+                    size="sm"
+                    onCopied={() => toast.success('Balasan simulasi bot disalin!')}
+                  />
+                </div>
+
+                {botSimResult.error && (
+                  <Alert variant="warning" title="Diagnostic AI">
+                    {botSimResult.error}
+                  </Alert>
+                )}
+
+                {botSimResult.mutation_preview && (
+                  <CodeBlock
+                    title="Preview Mutasi Database (Tidak Dieksekusi di Simulator)"
+                    language="json"
+                    code={JSON.stringify(botSimResult.mutation_preview, null, 2)}
+                  />
+                )}
+
+                <CodeBlock
+                  title="Balasan Bot BantuKoor"
+                  language="text"
+                  code={botSimResult.reply || ''}
+                  onCopied={() => toast.success('Balasan bot disalin!')}
+                />
+              </div>
+            )}
+          </CardContent>
+        </Card>
+      )}
 
       {/* SECTION 3: FORM UJI COBA KIRIM PESAN & FILE CEPAT */}
       <Card>
@@ -1241,12 +2070,12 @@ export default function SettingsPage() {
                   const dateStr = log.sent_at || log.created_at;
                   const formattedTime = dateStr
                     ? new Date(dateStr).toLocaleString('id-ID', {
-                        day: '2-digit',
-                        month: 'short',
-                        year: 'numeric',
-                        hour: '2-digit',
-                        minute: '2-digit',
-                      })
+                      day: '2-digit',
+                      month: 'short',
+                      year: 'numeric',
+                      hour: '2-digit',
+                      minute: '2-digit',
+                    })
                     : '-';
 
                   return (
@@ -1306,9 +2135,8 @@ export default function SettingsPage() {
         isOpen={groupsModalOpen}
         onClose={() => setGroupsModalOpen(false)}
         title="Pilih Grup untuk Dijadikan Sandbox atau Salin ID @g.us"
-        subtitle={`DAFTAR GRUP WHATSAPP DARI ${
-          settings.provider === 'green_api' ? 'GREEN-API' : 'VPS (GOWA)'
-        }`}
+        subtitle={`DAFTAR GRUP WHATSAPP DARI ${settings.provider === 'green_api' ? 'GREEN-API' : 'VPS (GOWA)'
+          }`}
         size="xl"
         footer={
           <div className="w-full flex items-center justify-between gap-2">
@@ -1494,6 +2322,18 @@ export default function SettingsPage() {
         variant="warning"
         confirmLabel="Ya, Kirim Reminder"
         loading={runningReminder}
+      />
+
+      {/* KONFIRMASI HAPUS API KEY AI */}
+      <ConfirmDialog
+        isOpen={Boolean(deleteAiKeyTarget)}
+        onClose={() => !deletingAiKey && setDeleteAiKeyTarget(null)}
+        onConfirm={handleConfirmDeleteAiKey}
+        title={`Hapus API Key ${String(deleteAiKeyTarget || '').toUpperCase()}`}
+        description={`API Key ${String(deleteAiKeyTarget || '').toUpperCase()} yang tersimpan di database akan dihapus secara permanen.`}
+        variant="danger"
+        confirmLabel="Ya, Hapus API Key"
+        loading={deletingAiKey}
       />
     </div>
   );

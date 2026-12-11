@@ -3,6 +3,7 @@
 namespace App\Http\Controllers\Api;
 
 use App\Models\User;
+use App\Services\WhatsappMessageTemplates;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Hash;
@@ -99,6 +100,78 @@ class AuthController extends BaseController
         ]);
 
         return $this->success($user, 'Profil pengguna berhasil diambil');
+    }
+
+    /**
+     * Perbarui profil mandiri pengguna yang sedang login (nama & nomor WhatsApp aktif).
+     */
+    public function updateProfile(Request $request): JsonResponse
+    {
+        $user = $request->user();
+
+        $validated = $request->validate([
+            'name' => 'required|string|max:255',
+            'whatsapp_number' => 'required|string|max:30',
+        ]);
+
+        $normalizedWa = WhatsappMessageTemplates::normalizePhoneNumber($validated['whatsapp_number']);
+        if (! $normalizedWa) {
+            return $this->error('Format nomor WhatsApp tidak valid. Gunakan format 08xxx atau 628xxx (minimal 10 digit).', 422, [
+                'whatsapp_number' => ['Format nomor WhatsApp tidak valid.'],
+            ]);
+        }
+
+        $duplicateExists = User::where('whatsapp_number', $normalizedWa)
+            ->where('id', '!=', $user->id)
+            ->exists();
+
+        if ($duplicateExists) {
+            return $this->error('Nomor WhatsApp tersebut sudah terdaftar pada akun lain.', 422, [
+                'whatsapp_number' => ['Nomor WhatsApp sudah digunakan oleh akun lain.'],
+            ]);
+        }
+
+        $user->update([
+            'name' => trim($validated['name']),
+            'whatsapp_number' => $normalizedWa,
+        ]);
+
+        return $this->success(
+            $user->fresh([
+                'ormawa',
+                'division',
+                'divisionMembers.division',
+                'eventMembers.event',
+                'divisions',
+                'events',
+            ]),
+            'Profil akun dan nomor WhatsApp berhasil diperbarui'
+        );
+    }
+
+    /**
+     * Ubah password pengguna yang sedang login secara mandiri.
+     */
+    public function updatePassword(Request $request): JsonResponse
+    {
+        $user = $request->user();
+
+        $validated = $request->validate([
+            'current_password' => 'required|string',
+            'password' => 'required|string|min:6|confirmed',
+        ]);
+
+        if (! Hash::check($validated['current_password'], $user->password)) {
+            return $this->error('Password saat ini tidak sesuai.', 422, [
+                'current_password' => ['Password saat ini tidak sesuai.'],
+            ]);
+        }
+
+        $user->update([
+            'password' => Hash::make($validated['password']),
+        ]);
+
+        return $this->success(null, 'Password akun berhasil diperbarui');
     }
 
     /**

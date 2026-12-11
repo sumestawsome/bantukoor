@@ -8,6 +8,7 @@ use App\Models\DesignSystemLink;
 use App\Models\DivisionMember;
 use App\Models\Event;
 use App\Models\User;
+use App\Policies\EventPolicy;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\DB;
@@ -22,14 +23,19 @@ class EventController extends BaseController
     public function index(Request $request): JsonResponse
     {
         $query = Event::with([
-            'coordinator',
-            'secretary',
-            'division',
-            'ormawa',
+            'coordinator:id,name,email,whatsapp_number,global_role,avatar_url',
+            'secretary:id,name,email,whatsapp_number,global_role,avatar_url',
+            'division:id,name,slug',
+            'ormawa:id,name,short_name',
+            'members:id,name,whatsapp_number,global_role,avatar_url',
+            'designSystem.colors:id,design_system_id,hex_code,order_index',
+            'designSystem.links:id,design_system_id,category,label,url,service_type',
+        ])->withCount([
             'members',
-            'designSystem.colors',
-            'designSystem.links',
-        ])->withCount(['members', 'tasks']);
+            'tasks',
+            'tasks as active_tasks_count' => fn ($q) => $q->where('is_archived', false),
+            'tasks as approved_tasks_count' => fn ($q) => $q->where('is_archived', false)->where('status', 'approved'),
+        ]);
 
         if ($request->filled('ormawa_id')) {
             $query->where('ormawa_id', $request->ormawa_id);
@@ -54,9 +60,16 @@ class EventController extends BaseController
 
         $events = $query->orderBy('event_date', 'asc')->get();
 
-        // Pastikan progress_percentage terhitung dinamis
+        // Hitung progress_percentage dari aggregate withCount (tanpa N+1 query per acara)
         foreach ($events as $event) {
-            $event->recalculateProgress();
+            $total = (int) ($event->active_tasks_count ?? 0);
+            $approved = (int) ($event->approved_tasks_count ?? 0);
+            $pct = $total > 0 ? (int) round(($approved / $total) * 100) : 0;
+
+            if ((int) $event->progress_percentage !== $pct) {
+                Event::whereKey($event->id)->update(['progress_percentage' => $pct]);
+                $event->progress_percentage = $pct;
+            }
         }
 
         return $this->success($events, 'Daftar acara berhasil diambil');
@@ -68,8 +81,8 @@ class EventController extends BaseController
     public function store(Request $request): JsonResponse
     {
         $user = $request->user();
-        if (! in_array($user->global_role, ['super_admin', 'koordinator_divisi', 'sekretaris_divisi'], true)) {
-            return $this->error('Hanya super admin atau pengurus divisi yang dapat membuat acara baru', 403);
+        if (! app(EventPolicy::class)->create($user)) {
+            return $this->error('Hanya super admin atau koordinator/sekretaris yang dapat membuat acara baru', 403);
         }
 
         $validated = $request->validate([
@@ -80,6 +93,10 @@ class EventController extends BaseController
             'secretary_id' => 'nullable|exists:users,id',
             'member_ids' => 'nullable|array',
             'member_ids.*' => 'exists:users,id',
+            'members' => 'nullable|array',
+            'members.*.user_id' => 'required_with:members|exists:users,id',
+            'members.*.role_in_event' => 'nullable|in:ketua_panitia,wakil_ketua,sekretaris,bendahara,koor_sie,anggota_sie',
+            'members.*.sie_name' => 'nullable|string|max:100',
             'division_id' => 'nullable|exists:divisions,id',
             'ormawa_id' => 'nullable|exists:ormawas,id',
             'status' => 'nullable|in:persiapan,berlangsung,selesai,dibatalkan',
@@ -95,15 +112,17 @@ class EventController extends BaseController
 
         $ormawaId = $validated['ormawa_id'] ?? $user->ormawa_id;
         $divisionId = $validated['division_id'] ?? $user->division_id;
+        $resolvedCoordinatorId = $validated['coordinator_id']
+            ?? ($user->global_role === 'koordinator_acara' ? $user->id : null);
 
-        $event = DB::transaction(function () use ($validated, $user, $ormawaId, $divisionId) {
+        $event = DB::transaction(function () use ($validated, $request, $user, $ormawaId, $divisionId, $resolvedCoordinatorId) {
             $createdEvent = Event::create([
                 'ormawa_id' => $ormawaId,
                 'division_id' => $divisionId,
                 'name' => trim($validated['name']),
                 'description' => $validated['description'] ?? null,
                 'event_date' => $validated['event_date'],
-                'coordinator_id' => $validated['coordinator_id'] ?? null,
+                'coordinator_id' => $resolvedCoordinatorId,
                 'secretary_id' => $validated['secretary_id'] ?? null,
                 'status' => $validated['status'] ?? 'persiapan',
                 'progress_percentage' => 0,
@@ -112,17 +131,15 @@ class EventController extends BaseController
                 'created_by' => $user->id,
             ]);
 
-            // Sinkronkan Anggota Panitia
-            $memberIds = collect($validated['member_ids'] ?? [])->map(fn ($id) => (int) $id)->filter();
-            if (! empty($validated['coordinator_id'])) {
-                $memberIds->push((int) $validated['coordinator_id']);
-            }
-            if (! empty($validated['secretary_id'])) {
-                $memberIds->push((int) $validated['secretary_id']);
-            }
-            if ($memberIds->isNotEmpty()) {
-                $createdEvent->members()->sync($memberIds->unique()->values()->all());
-            }
+            // Sinkronkan Anggota Panitia beserta role_in_event & sie_name
+            $this->syncEventCommitteeMembers(
+                $createdEvent,
+                $validated,
+                $request,
+                $resolvedCoordinatorId ? (int) $resolvedCoordinatorId : null,
+                ! empty($validated['secretary_id']) ? (int) $validated['secretary_id'] : null,
+                $user->id
+            );
 
             // Sinkronkan Design Kit
             $this->syncEventDesignKit($createdEvent, $validated);
@@ -165,7 +182,11 @@ class EventController extends BaseController
             return $this->error('Acara tidak ditemukan', 404);
         }
 
-        $event->recalculateProgress();
+        // Hitung progres langsung dari relasi tasks yang sudah di-load (hindari extra COUNT/UPDATE query saat GET)
+        $activeTasks = $event->tasks->where('is_archived', false);
+        $totalActive = $activeTasks->count();
+        $approvedActive = $activeTasks->where('status', 'approved')->count();
+        $event->progress_percentage = $totalActive > 0 ? (int) round(($approvedActive / $totalActive) * 100) : 0;
 
         return $this->success($event, 'Detail acara berhasil diambil');
     }
@@ -176,13 +197,13 @@ class EventController extends BaseController
     public function update(Request $request, string|int $id): JsonResponse
     {
         $user = $request->user();
-        if (! in_array($user->global_role, ['super_admin', 'koordinator_divisi', 'sekretaris_divisi'], true)) {
-            return $this->error('Hanya super admin atau pengurus divisi yang dapat mengubah data acara', 403);
-        }
-
         $event = Event::find($id);
         if (! $event) {
             return $this->error('Acara tidak ditemukan', 404);
+        }
+
+        if (! app(EventPolicy::class)->update($user, $event)) {
+            return $this->error('Anda tidak memiliki hak akses untuk mengubah acara ini', 403);
         }
 
         $validated = $request->validate([
@@ -193,6 +214,10 @@ class EventController extends BaseController
             'secretary_id' => 'nullable|exists:users,id',
             'member_ids' => 'nullable|array',
             'member_ids.*' => 'exists:users,id',
+            'members' => 'nullable|array',
+            'members.*.user_id' => 'required_with:members|exists:users,id',
+            'members.*.role_in_event' => 'nullable|in:ketua_panitia,wakil_ketua,sekretaris,bendahara,koor_sie,anggota_sie',
+            'members.*.sie_name' => 'nullable|string|max:100',
             'division_id' => 'nullable|exists:divisions,id',
             'status' => 'nullable|in:persiapan,berlangsung,selesai,dibatalkan',
             'whatsapp_group_id' => 'nullable|string|max:100',
@@ -205,7 +230,7 @@ class EventController extends BaseController
             'canva_template_url' => 'nullable|string|max:500',
         ]);
 
-        DB::transaction(function () use ($event, $validated, $request) {
+        DB::transaction(function () use ($event, $validated, $request, $user) {
             $updates = [];
             foreach (['name', 'description', 'event_date', 'coordinator_id', 'secretary_id', 'division_id', 'status', 'whatsapp_group_name'] as $field) {
                 if (array_key_exists($field, $validated)) {
@@ -221,20 +246,9 @@ class EventController extends BaseController
 
             $event->update($updates);
 
-            // Sinkronkan Anggota Panitia jika dikirim
-            if (array_key_exists('member_ids', $validated) || $request->has('member_ids')) {
-                $rawMemberIds = $validated['member_ids'] ?? $request->input('member_ids', []);
-                $memberIds = collect($rawMemberIds)->map(fn ($id) => (int) $id)->filter();
-                $coordId = $validated['coordinator_id'] ?? $event->coordinator_id;
-                $secId = $validated['secretary_id'] ?? $event->secretary_id;
-                if ($coordId) {
-                    $memberIds->push((int) $coordId);
-                }
-                if ($secId) {
-                    $memberIds->push((int) $secId);
-                }
-                $event->members()->sync(array_values(array_unique($memberIds->all())));
-            }
+            $coordId = $event->coordinator_id ? (int) $event->coordinator_id : null;
+            $secId = $event->secretary_id ? (int) $event->secretary_id : null;
+            $this->syncEventCommitteeMembers($event, $validated, $request, $coordId, $secId, $user->id);
 
             // Sinkronkan Design Kit jika ada field design kit yang dikirim
             $this->syncEventDesignKit($event, $validated);
@@ -261,13 +275,13 @@ class EventController extends BaseController
     public function destroy(Request $request, string|int $id): JsonResponse
     {
         $user = $request->user();
-        if (! in_array($user->global_role, ['super_admin', 'koordinator_divisi'], true)) {
-            return $this->error('Hanya super admin atau koordinator divisi yang dapat menghapus acara', 403);
-        }
-
         $event = Event::find($id);
         if (! $event) {
             return $this->error('Acara tidak ditemukan', 404);
+        }
+
+        if (! app(EventPolicy::class)->delete($user, $event)) {
+            return $this->error('Hanya super admin atau koordinator berwenang yang dapat menghapus acara ini', 403);
         }
 
         $activeTasks = $event->tasks()->where('is_archived', false)->count();
@@ -285,6 +299,96 @@ class EventController extends BaseController
         });
 
         return $this->success(null, 'Acara berhasil dihapus');
+    }
+
+    /**
+     * Helper untuk sinkronisasi pivot anggota kepanitiaan beserta role_in_event dan sie_name.
+     */
+    private function syncEventCommitteeMembers(
+        Event $event,
+        array $validated,
+        Request $request,
+        ?int $coordId,
+        ?int $secId,
+        int $actorId
+    ): void {
+        $hasStructuredMembers = array_key_exists('members', $validated) || $request->has('members');
+        $hasMemberIds = array_key_exists('member_ids', $validated) || $request->has('member_ids');
+        $hasCoreLeaderUpdate = array_key_exists('coordinator_id', $validated) || array_key_exists('secretary_id', $validated);
+
+        if (! $hasStructuredMembers && ! $hasMemberIds && ! $hasCoreLeaderUpdate) {
+            return;
+        }
+
+        $existingPivotMap = $event->members()
+            ->get()
+            ->keyBy('id')
+            ->map(fn ($member) => [
+                'role_in_event' => $member->pivot?->role_in_event ?? 'anggota_sie',
+                'sie_name' => $member->pivot?->sie_name,
+            ])
+            ->all();
+
+        $syncData = [];
+
+        if ($hasStructuredMembers) {
+            $rawMembers = $validated['members'] ?? $request->input('members', []);
+            foreach ($rawMembers as $item) {
+                if (! is_array($item) || empty($item['user_id'])) {
+                    continue;
+                }
+                $uid = (int) $item['user_id'];
+                $role = $item['role_in_event'] ?? ($existingPivotMap[$uid]['role_in_event'] ?? 'anggota_sie');
+                $sie = isset($item['sie_name']) ? (trim((string) $item['sie_name']) ?: null) : null;
+
+                $syncData[$uid] = [
+                    'role_in_event' => $role,
+                    'sie_name' => in_array($role, ['koor_sie', 'anggota_sie'], true) ? $sie : null,
+                    'added_by' => $actorId,
+                ];
+            }
+        } elseif ($hasMemberIds) {
+            $rawMemberIds = $validated['member_ids'] ?? $request->input('member_ids', []);
+            foreach ($rawMemberIds as $rawId) {
+                $uid = (int) $rawId;
+                if ($uid <= 0) {
+                    continue;
+                }
+                $syncData[$uid] = [
+                    'role_in_event' => $existingPivotMap[$uid]['role_in_event'] ?? 'anggota_sie',
+                    'sie_name' => $existingPivotMap[$uid]['sie_name'] ?? null,
+                    'added_by' => $actorId,
+                ];
+            }
+        } else {
+            foreach ($existingPivotMap as $uid => $pivotData) {
+                $syncData[(int) $uid] = [
+                    'role_in_event' => $pivotData['role_in_event'],
+                    'sie_name' => $pivotData['sie_name'],
+                    'added_by' => $actorId,
+                ];
+            }
+        }
+
+        if ($coordId) {
+            $syncData[$coordId] = [
+                'role_in_event' => 'ketua_panitia',
+                'sie_name' => null,
+                'added_by' => $actorId,
+            ];
+        }
+
+        if ($secId) {
+            $syncData[$secId] = [
+                'role_in_event' => 'sekretaris',
+                'sie_name' => null,
+                'added_by' => $actorId,
+            ];
+        }
+
+        if (! empty($syncData) || $hasStructuredMembers || $hasMemberIds) {
+            $event->members()->sync($syncData);
+        }
     }
 
     /**
@@ -365,8 +469,8 @@ class EventController extends BaseController
     public function quickMember(Request $request): JsonResponse
     {
         $actor = $request->user();
-        if (! in_array($actor->global_role, ['super_admin', 'koordinator_divisi', 'sekretaris_divisi'], true)) {
-            return $this->error('Hanya super admin atau pengurus divisi yang dapat mendaftarkan anggota baru.', 403);
+        if (! app(EventPolicy::class)->quickMember($actor)) {
+            return $this->error('Hanya super admin atau koordinator/sekretaris yang dapat mendaftarkan anggota baru.', 403);
         }
 
         $validated = $request->validate([

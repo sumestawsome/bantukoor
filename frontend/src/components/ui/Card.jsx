@@ -13,7 +13,7 @@ export function Card({
   return (
     <div
       className={cn(
-        'bg-white border border-slate-200 rounded-none shadow-none',
+        'bg-white border border-slate-200 rounded-none shadow-none min-w-0 max-w-full',
         accent && 'border-t-2 border-t-[#0C8C5E]',
         hoverable && 'hover:border-slate-900 transition-colors duration-150',
         className
@@ -57,7 +57,7 @@ export function CardDescription({ children, className = '', ...props }) {
 
 export function CardContent({ children, className = '', ...props }) {
   return (
-    <div className={cn('p-5', className)} {...props}>
+    <div className={cn('p-5 min-w-0 max-w-full', className)} {...props}>
       {children}
     </div>
   );

@@ -20,6 +20,7 @@ import {
   Palette,
   RefreshCw,
   Send,
+  ShieldAlert,
   UserCheck,
   Users,
 } from 'lucide-react';
@@ -51,6 +52,7 @@ import BulkReviewModal from '../components/tasks/BulkReviewModal';
 import VoiceJobdeskModal from '../components/tasks/VoiceJobdeskModal';
 import { useAuth } from '../contexts/AuthContext';
 import api from '../lib/api';
+import { cachedGet } from '../lib/queryCache';
 import { canManageTasks } from '../lib/permissions';
 import {
   getEventStatusMeta,
@@ -163,11 +165,12 @@ function getPrimaryPic(task) {
   return first?.user || first || null;
 }
 
-async function fetchDashboardBundle() {
-  const [eventsRes, tasksRes, divisionsRes] = await Promise.all([
-    api.get('/events').catch(() => null),
-    api.get('/tasks').catch(() => null),
-    api.get('/divisions').catch(() => null),
+async function fetchDashboardBundle({ force = false } = {}) {
+  const [eventsRes, tasksRes, divisionsRes, riskRes] = await Promise.all([
+    cachedGet('/events', { force, ttlMs: 30000 }).catch(() => null),
+    cachedGet('/tasks', { params: { include_recent_logs: 1 }, force, ttlMs: 25000 }).catch(() => null),
+    cachedGet('/divisions', { force, ttlMs: 60000 }).catch(() => null),
+    cachedGet('/risk-summary', { force, ttlMs: 30000 }).catch(() => null),
   ]);
 
   const eventsList = Array.isArray(eventsRes?.data?.data) ? eventsRes.data.data : [];
@@ -175,24 +178,20 @@ async function fetchDashboardBundle() {
   const divisionsList = Array.isArray(divisionsRes?.data?.data)
     ? divisionsRes.data.data
     : [];
+  const riskSummary = riskRes?.data?.data || null;
 
   let activeEventDetail = eventsList[0] || null;
-  if (activeEventDetail?.id) {
-    const detailRes = await api.get(`/events/${activeEventDetail.id}`).catch(() => null);
+  if (activeEventDetail?.id && !Array.isArray(activeEventDetail.members)) {
+    const detailRes = await cachedGet(`/events/${activeEventDetail.id}`, { force, ttlMs: 30000 }).catch(() => null);
     if (detailRes?.data?.data) {
       activeEventDetail = detailRes.data.data;
     }
   }
 
-  // Ambil riwayat status terbaru dari endpoint detail tugas (maksimal 5 tugas teratas)
+  // Gunakan status_logs yang sudah di-eager-load oleh /tasks?include_recent_logs=1 tanpa request ganda
   const targetTasks = tasksList.slice(0, 5);
-  const taskDetails = await Promise.all(
-    targetTasks.map((task) => api.get(`/tasks/${task.id}`).catch(() => null))
-  );
-
   const logs = [];
-  taskDetails.forEach((res) => {
-    const detail = res?.data?.data;
+  targetTasks.forEach((detail) => {
     if (!detail || !Array.isArray(detail.status_logs)) return;
     detail.status_logs.forEach((log) => {
       logs.push({
@@ -217,6 +216,7 @@ async function fetchDashboardBundle() {
     tasks: tasksList,
     divisions: divisionsList,
     activityLogs: logs,
+    riskSummary,
   };
 }
 
@@ -230,6 +230,7 @@ export default function DashboardPage({ section = 'overview' }) {
   const [tasks, setTasks] = useState([]);
   const [divisions, setDivisions] = useState([]);
   const [activityLogs, setActivityLogs] = useState([]);
+  const [riskSummary, setRiskSummary] = useState(null);
 
   const [statusFilter, setStatusFilter] = useState('all');
   const [searchQuery, setSearchQuery] = useState('');
@@ -256,6 +257,7 @@ export default function DashboardPage({ section = 'overview' }) {
         setTasks(bundle.tasks);
         setDivisions(bundle.divisions);
         setActivityLogs(bundle.activityLogs);
+        setRiskSummary(bundle.riskSummary);
         setFetchError(null);
 
         const eventYmd = extractYmd(bundle.activeEventDetail?.event_date);
@@ -283,12 +285,13 @@ export default function DashboardPage({ section = 'overview' }) {
     setIsLoading(true);
     setFetchError(null);
     try {
-      const bundle = await fetchDashboardBundle();
+      const bundle = await fetchDashboardBundle({ force: true });
       setEvents(bundle.events);
       setActiveEventDetail(bundle.activeEventDetail);
       setTasks(bundle.tasks);
       setDivisions(bundle.divisions);
       setActivityLogs(bundle.activityLogs);
+      setRiskSummary(bundle.riskSummary);
       toast.success('Data dashboard berhasil disegarkan.');
     } catch {
       setFetchError('Gagal menyegarkan data dari backend.');
@@ -529,6 +532,163 @@ export default function DashboardPage({ section = 'overview' }) {
           trend={calculatedTaskProgress > 0 ? `${calculatedTaskProgress}% tuntas` : ''}
         />
       </section>
+
+      {/* Panel Multi-Factor Risk Engine (Overview) */}
+      {section === 'overview' && riskSummary && (
+        <Card>
+          <CardHeader className="bg-slate-50 flex flex-wrap items-center justify-between gap-2">
+            <CardTitle className="flex items-center gap-2 text-xs font-mono uppercase tracking-wider">
+              <ShieldAlert className="size-4 text-[#F97316]" />
+              <span>Multi-Factor Risk Engine &amp; Prioritas Tindakan</span>
+            </CardTitle>
+            <div className="flex flex-wrap items-center gap-1.5 text-[10px] font-mono">
+              <Badge variant="danger">CRITICAL: {riskSummary.metrics?.critical_count || 0}</Badge>
+              <Badge variant="warning">HIGH: {riskSummary.metrics?.high_count || 0}</Badge>
+              <Badge variant="neutral">TOTAL BERISIKO: {riskSummary.metrics?.at_risk_count || 0}</Badge>
+            </div>
+          </CardHeader>
+
+          <CardContent className="p-5 space-y-5">
+            <div className="grid grid-cols-2 sm:grid-cols-5 gap-3 bg-slate-50 border border-slate-200 p-3 text-xs">
+              <div>
+                <Text variant="label" className="text-[10px]">Tugas Berisiko</Text>
+                <div className="font-mono font-bold text-base text-slate-900 tabular-nums">
+                  {riskSummary.metrics?.at_risk_count || 0}
+                </div>
+              </div>
+              <div>
+                <Text variant="label" className="text-[10px]">High Risk</Text>
+                <div className="font-mono font-bold text-base text-amber-700 tabular-nums">
+                  {riskSummary.metrics?.high_count || 0}
+                </div>
+              </div>
+              <div>
+                <Text variant="label" className="text-[10px]">Critical Risk</Text>
+                <div className="font-mono font-bold text-base text-red-700 tabular-nums">
+                  {riskSummary.metrics?.critical_count || 0}
+                </div>
+              </div>
+              <div>
+                <Text variant="label" className="text-[10px]">Mendekati Deadline</Text>
+                <div className="font-mono font-bold text-base text-[#F97316] tabular-nums">
+                  {riskSummary.metrics?.near_deadline_count || 0}
+                </div>
+              </div>
+              <div>
+                <Text variant="label" className="text-[10px]">Tugas Stuck</Text>
+                <div className="font-mono font-bold text-base text-red-600 tabular-nums">
+                  {riskSummary.metrics?.stuck_count || 0}
+                </div>
+              </div>
+            </div>
+
+            <div className="grid grid-cols-1 lg:grid-cols-12 gap-5">
+              {/* Daftar Prioritas Tindakan */}
+              <div className="lg:col-span-8 space-y-2.5">
+                <Text variant="label">Daftar Prioritas Tindakan (Skor Risiko 0-100)</Text>
+                {Array.isArray(riskSummary.priority_actions) && riskSummary.priority_actions.length > 0 ? (
+                  <div className="space-y-2">
+                    {riskSummary.priority_actions.slice(0, 5).map((item) => {
+                      const badgeVariant =
+                        item.risk_level === 'CRITICAL'
+                          ? 'danger'
+                          : item.risk_level === 'HIGH'
+                          ? 'warning'
+                          : item.risk_level === 'MEDIUM'
+                          ? 'secondary'
+                          : 'neutral';
+
+                      return (
+                        <div
+                          key={item.task_id}
+                          className="p-3 border border-slate-200 bg-white space-y-1.5"
+                        >
+                          <div className="flex flex-wrap items-center justify-between gap-2">
+                            <div className="flex flex-wrap items-center gap-2 min-w-0">
+                              <Badge variant={badgeVariant}>
+                                {item.risk_level} ({item.risk_score}/100)
+                              </Badge>
+                              <span className="font-mono text-[11px] text-slate-500">
+                                #{item.task_id}
+                              </span>
+                              <span className="text-xs font-bold text-slate-900 truncate">
+                                {item.name}
+                              </span>
+                            </div>
+
+                            {item.workspace_url && (
+                              <a
+                                href={item.workspace_url}
+                                target="_blank"
+                                rel="noopener noreferrer"
+                                className="text-[11px] font-mono text-[#0C8C5E] hover:underline inline-flex items-center gap-1 shrink-0"
+                              >
+                                <span>Workspace</span>
+                                <ExternalLink className="size-3" />
+                              </a>
+                            )}
+                          </div>
+
+                          <Text variant="muted" className="text-[11px]">
+                            {item.risk_explanation}
+                          </Text>
+
+                          <div className="flex flex-wrap items-center gap-2 text-[10px] font-mono text-slate-500">
+                            <span>PIC: {item.pic_name}</span>
+                            <span>|</span>
+                            <span>Deadline: {item.deadline_wita}</span>
+                            <span>|</span>
+                            <span>Status: {item.status}</span>
+                          </div>
+                        </div>
+                      );
+                    })}
+                  </div>
+                ) : (
+                  <Alert variant="success">
+                    Tidak ada tugas berisiko aktif pada cakupan kerja saat ini.
+                  </Alert>
+                )}
+              </div>
+
+              {/* Beban Kerja PIC */}
+              <div className="lg:col-span-4 space-y-2.5">
+                <Text variant="label">Beban Kerja PIC Aktif</Text>
+                {Array.isArray(riskSummary.pic_workloads) && riskSummary.pic_workloads.length > 0 ? (
+                  <div className="space-y-2">
+                    {riskSummary.pic_workloads.map((pic) => (
+                      <div
+                        key={pic.pic_id}
+                        className="p-2.5 border border-slate-200 bg-slate-50/70 flex items-center justify-between gap-2 text-xs"
+                      >
+                        <div className="min-w-0">
+                          <div className="font-bold text-slate-900 truncate">{pic.pic_name}</div>
+                          <div className="text-[10px] font-mono text-slate-500 tabular-nums">
+                            {pic.near_deadline_tasks} mepet · {pic.overdue_tasks} overdue
+                          </div>
+                        </div>
+                        <Badge variant={pic.active_tasks >= 4 ? 'warning' : 'neutral'}>
+                          {pic.active_tasks} tugas
+                        </Badge>
+                      </div>
+                    ))}
+                  </div>
+                ) : (
+                  <Text variant="muted" className="text-xs">
+                    Belum ada beban tugas aktif.
+                  </Text>
+                )}
+              </div>
+            </div>
+
+            {riskSummary.disclaimer && (
+              <Text variant="muted" className="text-[10px] font-mono block pt-1 border-t border-slate-100">
+                Catatan: {riskSummary.disclaimer}
+              </Text>
+            )}
+          </CardContent>
+        </Card>
+      )}
 
       {/* Sub-view khusus Ruang Kerja / Divisi */}
       {section === 'workspaces' && (

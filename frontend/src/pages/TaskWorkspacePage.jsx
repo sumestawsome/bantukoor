@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
-import { Link, useParams } from 'react-router-dom';
+import { Link, useLocation, useParams } from 'react-router-dom';
 import {
   AlertTriangle,
   ArrowLeft,
@@ -14,6 +14,7 @@ import {
   FolderOpen,
   Image,
   Link2,
+  Lock,
   MessageSquare,
   Palette,
   RefreshCw,
@@ -44,6 +45,7 @@ import {
   IconButton,
   Input,
   Modal,
+  Select,
   Skeleton,
   Tabs,
   Text,
@@ -52,6 +54,8 @@ import {
 } from '@/components/ui';
 import { useAuth } from '../contexts/AuthContext';
 import api from '../lib/api';
+import { cachedGet } from '../lib/queryCache';
+import { canApproveTask } from '../lib/permissions';
 import { TASK_PRIORITY_STYLES, TASK_STATUS_STYLES } from '../lib/statusStyles';
 
 function formatWitaDateTime(isoString) {
@@ -91,10 +95,22 @@ function getPriorityVariant(priority) {
   return 'outline';
 }
 
+const PIC_FIELD_STATUS_KEYS = [
+  'belum_dimulai',
+  'sedang_dikerjakan',
+  'menunggu_materi',
+  'butuh_bantuan',
+  'stuck',
+  'menunggu_approval',
+];
+
 export default function TaskWorkspacePage({ isHasil = false }) {
   const { scopeSlug, picSlug, taskNumber } = useParams();
+  const location = useLocation();
   const { user: authUserSession, token } = useAuth();
   const toast = useToast();
+
+  const loginRedirectUrl = `/login?redirect=${encodeURIComponent(location.pathname)}`;
 
   const [task, setTask] = useState(null);
   const [authUser, setAuthUser] = useState(null);
@@ -124,16 +140,19 @@ export default function TaskWorkspacePage({ isHasil = false }) {
   const [deleteUploadTarget, setDeleteUploadTarget] = useState(null);
   const [isDeletingUpload, setIsDeletingUpload] = useState(false);
 
+  // Quick Field Status Update State
+  const [statusDraft, setStatusDraft] = useState('belum_dimulai');
+  const [isUpdatingStatus, setIsUpdatingStatus] = useState(false);
+
   const hasilRef = useRef(null);
 
   const refreshTask = async () => {
     try {
-      const res = await api.get(`/jobdesk/${scopeSlug}/${picSlug}/${taskNumber}`);
+      const res = await cachedGet(`/jobdesk/${scopeSlug}/${picSlug}/${taskNumber}`, { force: true });
       if (res?.data?.success) {
         setTask(res.data.data);
-        if (res.data.auth_user) {
-          setAuthUser(res.data.auth_user);
-        }
+        setStatusDraft(res.data.data?.status || 'belum_dimulai');
+        setAuthUser(res.data.auth_user || null);
       }
     } catch {
       // silent
@@ -143,15 +162,13 @@ export default function TaskWorkspacePage({ isHasil = false }) {
   useEffect(() => {
     let cancelled = false;
 
-    api
-      .get(`/jobdesk/${scopeSlug}/${picSlug}/${taskNumber}`)
+    cachedGet(`/jobdesk/${scopeSlug}/${picSlug}/${taskNumber}`, { ttlMs: 10000 })
       .then((res) => {
         if (cancelled) return;
         if (res?.data?.success) {
           setTask(res.data.data);
-          if (res.data.auth_user) {
-            setAuthUser(res.data.auth_user);
-          }
+          setStatusDraft(res.data.data?.status || 'belum_dimulai');
+          setAuthUser(res.data.auth_user || null);
         } else {
           setError(res?.data?.message || 'Tugas tidak ditemukan.');
         }
@@ -172,7 +189,7 @@ export default function TaskWorkspacePage({ isHasil = false }) {
     return () => {
       cancelled = true;
     };
-  }, [scopeSlug, picSlug, taskNumber]);
+  }, [scopeSlug, picSlug, taskNumber, token]);
 
   // Handle scroll to #hasil
   useEffect(() => {
@@ -367,12 +384,93 @@ export default function TaskWorkspacePage({ isHasil = false }) {
     }
   };
 
-  const canReview = Boolean(
-    authUser?.can_review ||
-      authUserSession?.role === 'super_admin' ||
-      authUserSession?.global_role === 'super_admin' ||
-      (authUserSession?.id && Number(authUserSession.id) === Number(task?.coordinator_id))
+  const isLoggedIn = Boolean(token && (authUserSession?.id || authUser?.id));
+
+  const isAuthorizedCoordinator = Boolean(
+    isLoggedIn &&
+      (authUser?.is_coordinator ||
+        authUser?.can_review ||
+        canApproveTask(authUserSession, task) ||
+        (authUserSession?.id && Number(authUserSession.id) === Number(task?.coordinator_id)))
   );
+
+  const isPrimaryPic = Boolean(
+    isLoggedIn && authUserSession?.id && Number(authUserSession.id) === Number(task?.pic_id)
+  );
+
+  const isCoPic = Boolean(
+    isLoggedIn &&
+      authUserSession?.id &&
+      Array.isArray(task?.pics) &&
+      task.pics.some((member) => Number(member.id) === Number(authUserSession.id))
+  );
+
+  const canExecute = Boolean(
+    isLoggedIn &&
+      (authUser?.can_execute || isAuthorizedCoordinator || isPrimaryPic || isCoPic)
+  );
+
+  const canReview = Boolean(
+    isLoggedIn && (authUser?.can_review || isAuthorizedCoordinator)
+  );
+
+  const currentTaskStatus = task?.status;
+
+  const statusSelectOptions = useMemo(() => {
+    const selectableKeys = canReview
+      ? Object.keys(TASK_STATUS_STYLES)
+      : PIC_FIELD_STATUS_KEYS;
+
+    const options = selectableKeys
+      .filter((key) => TASK_STATUS_STYLES[key])
+      .map((key) => ({
+        value: key,
+        label: TASK_STATUS_STYLES[key].label,
+      }));
+
+    if (currentTaskStatus && !selectableKeys.includes(currentTaskStatus)) {
+      const currentLabel = TASK_STATUS_STYLES[currentTaskStatus]?.label || currentTaskStatus;
+      options.unshift({
+        value: currentTaskStatus,
+        label: `${currentLabel} (Status Sistem — Terkunci)`,
+        disabled: true,
+      });
+    }
+
+    return options;
+  }, [canReview, currentTaskStatus]);
+
+  const handleUpdateFieldStatus = async (e) => {
+    e.preventDefault();
+    if (!task || !canExecute || !statusDraft || statusDraft === task.status) return;
+
+    setActionError(null);
+    setActionSuccess(null);
+    setIsUpdatingStatus(true);
+
+    try {
+      const res = await api.patch(`/tasks/${task.id}/status`, { status: statusDraft });
+      if (res?.data?.success) {
+        const statusLabel = TASK_STATUS_STYLES[statusDraft]?.label || statusDraft;
+        const okMsg = `Status tugas berhasil diperbarui menjadi "${statusLabel}".`;
+        setActionSuccess(okMsg);
+        toast.success(okMsg);
+        await refreshTask();
+      } else {
+        const errMsg = res?.data?.message || 'Gagal memperbarui status tugas.';
+        setActionError(errMsg);
+        toast.error(errMsg);
+      }
+    } catch (err) {
+      const errMsg =
+        err.response?.data?.message ||
+        'Gagal memperbarui status tugas. Pastikan Anda memiliki hak akses.';
+      setActionError(errMsg);
+      toast.error(errMsg);
+    } finally {
+      setIsUpdatingStatus(false);
+    }
+  };
 
   const statusMeta = TASK_STATUS_STYLES[task?.status] || {
     label: task?.status || 'Belum Dimulai',
@@ -500,14 +598,14 @@ export default function TaskWorkspacePage({ isHasil = false }) {
               onCopied={() => toast.success('Tautan workspace berhasil disalin!')}
             />
 
-            {token ? (
+            {isLoggedIn ? (
               <Link to="/dashboard">
                 <Button variant="black" size="sm">
                   Dashboard
                 </Button>
               </Link>
             ) : (
-              <Link to="/login">
+              <Link to={loginRedirectUrl}>
                 <Button variant="primary" size="sm">
                   Masuk
                 </Button>
@@ -574,9 +672,9 @@ export default function TaskWorkspacePage({ isHasil = false }) {
             <div>
               <Heading level={1}>{task.name}</Heading>
               {task.category && (
-                <div className="mt-2 flex items-center gap-2">
-                  <Badge variant="neutral">{task.category}</Badge>
-                  {task.subcategory && <Badge variant="outline">{task.subcategory}</Badge>}
+                <div className="mt-2 flex flex-wrap items-center gap-2">
+                  <Badge variant="neutral" className="max-w-full whitespace-normal text-left">{task.category}</Badge>
+                  {task.subcategory && <Badge variant="outline" className="max-w-full whitespace-normal text-left">{task.subcategory}</Badge>}
                 </div>
               )}
             </div>
@@ -595,7 +693,7 @@ export default function TaskWorkspacePage({ isHasil = false }) {
                       </Text>
                     )}
                   </div>
-                  {pic?.phone && (
+                  {isLoggedIn && pic?.phone && (
                     <Text variant="mono" className="text-[11px] mt-0.5 block">
                       @{pic.phone}
                     </Text>
@@ -721,7 +819,7 @@ export default function TaskWorkspacePage({ isHasil = false }) {
                                   : 'text-slate-800 font-semibold'
                               }
                             >
-                              {item.title}
+                              {item.label || item.title}
                             </span>
                           }
                         />
@@ -871,10 +969,17 @@ export default function TaskWorkspacePage({ isHasil = false }) {
         <section id="hasil" ref={hasilRef} className="scroll-mt-20">
           <Card accent="top" className="border-2 border-slate-900">
             <CardHeader className="flex flex-wrap items-center justify-between gap-4 border-b-2 border-slate-900">
-              <div>
-                <Text variant="label" className="text-[#0C8C5E]">
-                  AREA KERJA & SETORAN KARYA
-                </Text>
+              <div className="space-y-1">
+                <div className="flex flex-wrap items-center gap-2">
+                  <Text variant="label" className="text-[#0C8C5E]">
+                    AREA KERJA & SETORAN KARYA
+                  </Text>
+                  {!canExecute && (
+                    <Badge variant="outline" size="sm">
+                      Read-Only
+                    </Badge>
+                  )}
+                </div>
                 <Heading level={2} className="mt-0.5">
                   Hasil Pengerjaan PIC (Uploads)
                 </Heading>
@@ -1000,91 +1105,187 @@ export default function TaskWorkspacePage({ isHasil = false }) {
                   <EmptyState
                     icon={<Upload className="size-6" />}
                     title="Belum ada hasil pengerjaan disetor"
-                    description="Gunakan formulir di bawah untuk menyerahkan draf atau link desain pertama Anda."
+                    description={
+                      canExecute
+                        ? 'Gunakan formulir di bawah untuk menyerahkan draf atau link desain pertama Anda.'
+                        : 'Belum ada hasil karya atau tautan yang disetor pada tugas ini.'
+                    }
                   />
                 )}
               </div>
 
-              {/* FORMULIR SETOR HASIL KERJA PIC */}
-              <form
-                onSubmit={handleSubmitResult}
-                className="p-6 border-2 border-slate-900 bg-slate-50 space-y-4"
-              >
-                <div className="flex flex-wrap items-center justify-between gap-3 border-b border-slate-200 pb-3">
-                  <div className="text-xs font-mono uppercase tracking-wider font-bold text-slate-900 flex items-center gap-2">
-                    <Upload className="size-4 text-[#0C8C5E]" />
-                    <span>Formulir Setor Hasil Pengerjaan Baru</span>
+              {/* GERBANG OTENTIKASI & FORMULIR SETOR HASIL KERJA */}
+              {!isLoggedIn ? (
+                <Card className="border-2 border-slate-900 bg-slate-50">
+                  <CardContent className="p-6 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+                    <div className="flex items-start gap-3">
+                      <Lock className="size-5 text-[#0C8C5E] shrink-0 mt-0.5" />
+                      <div className="space-y-1">
+                        <div className="flex flex-wrap items-center gap-2">
+                          <Heading level={3} className="text-sm">
+                            Mode Read-Only Publik
+                          </Heading>
+                          <Badge variant="outline" size="sm">
+                            Perlu Masuk
+                          </Badge>
+                        </div>
+                        <Text variant="muted" className="text-xs leading-relaxed">
+                          Brief dan riwayat hasil karya dapat dibaca publik. Masuk sebagai PIC
+                          terpilih atau Koordinator tugas untuk memperbarui status dan menyetor
+                          hasil pekerjaan.
+                        </Text>
+                      </div>
+                    </div>
+
+                    <Link to={loginRedirectUrl} className="shrink-0">
+                      <Button
+                        variant="primary"
+                        size="md"
+                        leftIcon={<Lock className="size-4" />}
+                      >
+                        Masuk sebagai PIC / Koordinator untuk Setor Hasil
+                      </Button>
+                    </Link>
+                  </CardContent>
+                </Card>
+              ) : !canExecute ? (
+                <Alert
+                  variant="info"
+                  title="Mode Read-Only — Akses Terbatas"
+                >
+                  <div className="space-y-2">
+                    <Text variant="body" className="text-xs leading-relaxed">
+                      Anda masuk sebagai{' '}
+                      <strong>{authUserSession?.name || authUser?.name || 'Anggota'}</strong>, namun
+                      akun Anda tidak terdaftar sebagai PIC terpilih maupun Koordinator pada tugas
+                      ini. Formulir setor hasil dan tombol review dinonaktifkan.
+                    </Text>
+                    <div>
+                      <Badge variant="outline" size="sm">
+                        Read-Only
+                      </Badge>
+                    </div>
                   </div>
-                  <Tabs
-                    variant="boxed"
-                    activeTab={submitMode}
-                    onChange={setSubmitMode}
-                    tabs={submitTabs}
-                  />
-                </div>
-
-                {submitMode === 'link' ? (
-                  <div className="space-y-3">
-                    <Input
-                      type="url"
-                      label="Tautan Hasil Karya (Google Drive / Canva / Figma)"
-                      required
-                      value={resultUrl}
-                      onChange={(e) => setResultUrl(e.target.value)}
-                      placeholder="https://drive.google.com/file/d/... atau https://www.canva.com/design/..."
-                      className="font-mono"
-                    />
-
-                    <Input
-                      type="url"
-                      label="Tautan Master / Edit Source (Opsional)"
-                      value={sourceLink}
-                      onChange={(e) => setSourceLink(e.target.value)}
-                      placeholder="Tautan Canva template atau file master yang bisa diedit panitia..."
-                      className="font-mono"
-                    />
-                  </div>
-                ) : (
-                  <FileUploadZone
-                    label="Pilih Berkas Karya (Gambar, PDF, Dokumen, maks 25MB) *"
-                    hint="Mendukung PNG, JPG, PDF, DOCX, dan ZIP"
-                    file={resultFile}
-                    onFileSelect={setResultFile}
-                  />
-                )}
-
-                <Textarea
-                  label="Catatan Penjelasan PIC ke Koordinator (Opsional)"
-                  rows={2}
-                  value={resultNotes}
-                  onChange={(e) => setResultNotes(e.target.value)}
-                  placeholder="Contoh: Sudah selesai versi 2 sesuai arahan warna oranye dan copywriting revisi..."
-                />
-
-                {/* Checkbox Notifikasi WhatsApp & Submit */}
-                <div className="pt-3 flex flex-wrap items-center justify-between gap-3 border-t border-slate-200">
-                  <Checkbox
-                    checked={notifyGroup}
-                    onChange={(checked) => setNotifyGroup(checked)}
-                    label={
-                      <span className="inline-flex items-center gap-1.5">
-                        <MessageSquare className="size-3.5 text-[#0C8C5E]" />
-                        <span>Informasikan progres ke grup WhatsApp panitia</span>
-                      </span>
-                    }
-                  />
-
-                  <Button
-                    type="submit"
-                    variant="primary"
-                    size="md"
-                    loading={isSubmittingResult}
-                    leftIcon={<Send className="size-4" />}
+                </Alert>
+              ) : (
+                <div className="space-y-6">
+                  {/* Update Status Lapangan Cepat */}
+                  <form
+                    onSubmit={handleUpdateFieldStatus}
+                    className="p-4 border-2 border-slate-900 bg-white flex flex-col sm:flex-row sm:items-end gap-3"
                   >
-                    Setor Hasil Kerja
-                  </Button>
+                    <div className="flex-1 min-w-0">
+                      <Select
+                        label={
+                          canReview
+                            ? 'Pembaruan Status Tugas (Koordinator)'
+                            : 'Pembaruan Status Lapangan PIC'
+                        }
+                        hint={
+                          canReview
+                            ? 'Koordinator dapat mengatur seluruh status tugas.'
+                            : 'PIC dapat memperbarui progres lapangan hingga Menunggu Approval.'
+                        }
+                        value={statusDraft}
+                        onChange={(e) => setStatusDraft(e.target.value)}
+                        options={statusSelectOptions}
+                      />
+                    </div>
+                    <Button
+                      type="submit"
+                      variant="black"
+                      size="md"
+                      loading={isUpdatingStatus}
+                      disabled={!statusDraft || statusDraft === task.status}
+                      leftIcon={<RefreshCw className="size-3.5" />}
+                      className="shrink-0"
+                    >
+                      Perbarui Status
+                    </Button>
+                  </form>
+
+                  {/* FORMULIR SETOR HASIL KERJA PIC */}
+                  <form
+                    onSubmit={handleSubmitResult}
+                    className="p-6 border-2 border-slate-900 bg-slate-50 space-y-4"
+                  >
+                    <div className="flex flex-wrap items-center justify-between gap-3 border-b border-slate-200 pb-3">
+                      <div className="text-xs font-mono uppercase tracking-wider font-bold text-slate-900 flex items-center gap-2">
+                        <Upload className="size-4 text-[#0C8C5E]" />
+                        <span>Formulir Setor Hasil Pengerjaan Baru</span>
+                      </div>
+                      <Tabs
+                        variant="boxed"
+                        activeTab={submitMode}
+                        onChange={setSubmitMode}
+                        tabs={submitTabs}
+                      />
+                    </div>
+
+                    {submitMode === 'link' ? (
+                      <div className="space-y-3">
+                        <Input
+                          type="url"
+                          label="Tautan Hasil Karya (Google Drive / Canva / Figma)"
+                          required
+                          value={resultUrl}
+                          onChange={(e) => setResultUrl(e.target.value)}
+                          placeholder="https://drive.google.com/file/d/... atau https://www.canva.com/design/..."
+                          className="font-mono"
+                        />
+
+                        <Input
+                          type="url"
+                          label="Tautan Master / Edit Source (Opsional)"
+                          value={sourceLink}
+                          onChange={(e) => setSourceLink(e.target.value)}
+                          placeholder="Tautan Canva template atau file master yang bisa diedit panitia..."
+                          className="font-mono"
+                        />
+                      </div>
+                    ) : (
+                      <FileUploadZone
+                        label="Pilih Berkas Karya (Gambar, PDF, Dokumen, maks 25MB) *"
+                        hint="Mendukung PNG, JPG, PDF, DOCX, dan ZIP"
+                        file={resultFile}
+                        onFileSelect={setResultFile}
+                      />
+                    )}
+
+                    <Textarea
+                      label="Catatan Penjelasan PIC ke Koordinator (Opsional)"
+                      rows={2}
+                      value={resultNotes}
+                      onChange={(e) => setResultNotes(e.target.value)}
+                      placeholder="Contoh: Sudah selesai versi 2 sesuai arahan warna oranye dan copywriting revisi..."
+                    />
+
+                    {/* Checkbox Notifikasi WhatsApp & Submit */}
+                    <div className="pt-3 flex flex-wrap items-center justify-between gap-3 border-t border-slate-200">
+                      <Checkbox
+                        checked={notifyGroup}
+                        onChange={(checked) => setNotifyGroup(checked)}
+                        label={
+                          <span className="inline-flex items-center gap-1.5">
+                            <MessageSquare className="size-3.5 text-[#0C8C5E]" />
+                            <span>Informasikan progres ke grup WhatsApp panitia</span>
+                          </span>
+                        }
+                      />
+
+                      <Button
+                        type="submit"
+                        variant="primary"
+                        size="md"
+                        loading={isSubmittingResult}
+                        leftIcon={<Send className="size-4" />}
+                      >
+                        Setor Hasil Kerja
+                      </Button>
+                    </div>
+                  </form>
                 </div>
-              </form>
+              )}
             </CardContent>
           </Card>
         </section>

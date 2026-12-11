@@ -47,6 +47,11 @@ class OrmawaController extends BaseController
      */
     public function update(Request $request, string|int $id): JsonResponse
     {
+        $actor = $request->user();
+        if (! $actor || ! in_array($actor->global_role, ['super_admin', 'koordinator_divisi'], true)) {
+            return $this->error('Hanya super admin atau koordinator divisi yang dapat mengubah data ormawa.', 403);
+        }
+
         $ormawa = Ormawa::find($id);
 
         if (! $ormawa) {

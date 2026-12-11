@@ -3,6 +3,7 @@
 namespace App\Http\Controllers\Api;
 
 use App\Models\Division;
+use App\Policies\DivisionPolicy;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
 use Illuminate\Support\Str;
@@ -35,6 +36,10 @@ class DivisionController extends BaseController
      */
     public function store(Request $request): JsonResponse
     {
+        if (! app(DivisionPolicy::class)->create($request->user())) {
+            return $this->error('Hanya super admin atau pengurus divisi yang dapat menambah divisi.', 403);
+        }
+
         $validated = $request->validate([
             'ormawa_id' => 'required|exists:ormawas,id',
             'name' => 'required|string|max:255',
@@ -83,6 +88,10 @@ class DivisionController extends BaseController
 
         if (! $division) {
             return $this->error('Divisi tidak ditemukan', 404);
+        }
+
+        if (! app(DivisionPolicy::class)->update($request->user(), $division)) {
+            return $this->error('Anda tidak memiliki hak akses untuk mengubah divisi ini.', 403);
         }
 
         $validated = $request->validate([

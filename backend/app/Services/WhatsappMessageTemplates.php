@@ -100,7 +100,7 @@ class WhatsappMessageTemplates
             '📢 *JOBDESC BARU*',
             "Halo {$picMentions}, ada tugas baru untukmu:",
             '',
-            "📌 *Tugas:* {$task->name}",
+            "📌 *Tugas:* *#{$task->id}* — {$task->name}",
             "👤 *Pemberi Tugas:* {$pemberiTugasName}",
             "⏰ *Tenggat:* {$deadlineWita}",
             "⚡ *Prioritas:* {$priorityUpper}",
@@ -222,7 +222,7 @@ class WhatsappMessageTemplates
         $lines = [
             '📤 *PROGRES TUGAS SELESAI*',
             "{$picMentions} telah menyelesaikan dan mengunggah hasil pengerjaan (v{$version}) untuk tugas:",
-            "📌 *{$task->name}*",
+            "📌 *#{$task->id}* — *{$task->name}*",
             '',
             "💬 *Catatan PIC:* \"{$notes}\"",
             '',
@@ -247,7 +247,7 @@ class WhatsappMessageTemplates
 
         $lines = [
             '⚠️ *REVISI TUGAS*',
-            "Halo {$picMentions}, ada catatan revisi dari *{$pemberiTugasName}* untuk tugas *{$task->name}*:",
+            "Halo {$picMentions}, ada catatan revisi dari *{$pemberiTugasName}* untuk tugas *#{$task->id}* (*{$task->name}*):",
             '',
             '📝 *Catatan Revisi:*',
             "\"{$revisionNotes}\"",
@@ -273,7 +273,7 @@ class WhatsappMessageTemplates
 
         $lines = [
             '✅ *TUGAS DISETUJUI (SELESAI)*',
-            "Mantap {$picMentions}! Hasil pengerjaan *{$task->name}* sudah disetujui oleh *{$pemberiTugasName}* dan masuk ke bank arsip.",
+            "Mantap {$picMentions}! Hasil pengerjaan *#{$task->id}* (*{$task->name}*) sudah disetujui oleh *{$pemberiTugasName}* dan masuk ke bank arsip.",
             '',
             'Lihat hasil akhir di:',
             "🔗 {$workspaceResultUrl}",
@@ -302,6 +302,7 @@ class WhatsappMessageTemplates
 
         foreach ($items as $index => $item) {
             $task = $item['task'];
+            $task->loadMissing(['pic', 'pics', 'coordinator', 'event.coordinator', 'event.secretary', 'division.coordinator']);
             $milestone = $item['milestone'];
             $num = $index + 1;
 
@@ -317,8 +318,26 @@ class WhatsappMessageTemplates
             $badge = $milestone['badge'] ?? '[PENGINGAT]';
             $labelSisaWaktu = $milestone['label'] ?? 'Mendekati tenggat';
 
-            $lines[] = "{$num}. *{$task->name}* {$badge}";
+            $lines[] = "{$num}. *#{$task->id}* *{$task->name}* {$badge}";
             $lines[] = "   👤 PIC: {$picMentions}";
+
+            if (($milestone['key'] ?? '') === 'overdue') {
+                $leaders = collect([
+                    $task->coordinator,
+                    $task->event?->coordinator,
+                    $task->event?->secretary,
+                    $task->division?->coordinator,
+                ])
+                    ->filter()
+                    ->unique('id')
+                    ->map(fn (User $u) => self::formatUserMention($u))
+                    ->implode(', ');
+
+                if ($leaders !== '') {
+                    $lines[] = "   🚨 Koordinator/Sekretaris: {$leaders}";
+                }
+            }
+
             $lines[] = "   ⏰ Tenggat: {$deadlineWita} ({$labelSisaWaktu})";
             $lines[] = "   ⚡ Prioritas: {$priorityUpper} | Status: {$statusLabel}";
             $lines[] = "   🔗 {$workspaceUrl}";
@@ -326,7 +345,7 @@ class WhatsappMessageTemplates
         }
 
         $lines[] = '----------------------------------------';
-        $lines[] = 'Mohon rekan PIC segera memperbarui progres atau menyetor hasil di tautan masing-masing. Jika ada kendala, langsung kabari pemberi tugas ya!';
+        $lines[] = 'Mohon rekan PIC segera memperbarui progres atau menyetor hasil di tautan masing-masing. Balas pesan ini atau ketik `!bk status #ID in_progress` / `!bk setor #ID <link>` via Bot WA!';
 
         return implode("\n", $lines);
     }
@@ -353,7 +372,7 @@ class WhatsappMessageTemplates
             "⚡ *TUGAS MENDESAK {$badge}*",
             "Halo {$picMentions}, tugas berikut tenggatnya sudah sangat dekat:",
             '',
-            "📌 *{$task->name}*",
+            "📌 *#{$task->id}* — *{$task->name}*",
             "⏰ *Tenggat:* {$deadlineWita}",
             "⚡ *Prioritas:* {$priorityUpper}",
             '',
@@ -409,6 +428,181 @@ class WhatsappMessageTemplates
 
     /**
      * --------------------------------------------------------------------------
+     * 11. TEMPLATE: ESKALASI SLA STATUS MACET / TERTAHAN (SLA ESCALATION)
+     * --------------------------------------------------------------------------
+     */
+    public static function slaEscalation(
+        Task $task,
+        string $escalationType,
+        int $hoursStalled,
+        string $contextLabel = ''
+    ): string {
+        $task->loadMissing(['event', 'division', 'pic', 'pics', 'coordinator']);
+        $picMentions = self::formatPicMentions($task);
+        $coordMention = self::formatUserMention($task->coordinator);
+        $isApprovalSla = $escalationType === 'sla_approval_24h';
+        $workspaceUrl = self::buildTaskWorkspaceUrl($task, $isApprovalSla);
+        $scopeText = $contextLabel ?: self::formatContextLabel($task);
+
+        [$headerTitle, $actionCallout] = match ($escalationType) {
+            'sla_blocked_12h' => [
+                '[ESKALASI SLA > 12 JAM] TUGAS TERKENDALA / BUTUH BANTUAN',
+                "Halo {$picMentions} & {$coordMention}, status tugas ini tertahan lebih dari {$hoursStalled} jam. Mohon segera koordinasikan solusi kendala agar tidak menghambat jadwal.",
+            ],
+            'sla_materi_24h' => [
+                '[ESKALASI SLA > 24 JAM] MENUNGGU MATERI TERLALU LAMA',
+                "Halo {$coordMention} & {$picMentions}, tugas ini menunggu materi lebih dari {$hoursStalled} jam. Mohon segera kirimkan atau lengkapi materi pendukung di workspace.",
+            ],
+            'sla_approval_24h' => [
+                '[ESKALASI SLA > 24 JAM] MENUNGGU REVIEW KOORDINATOR',
+                "Halo {$coordMention}, hasil pengerjaan dari {$picMentions} sudah menunggu approval lebih dari {$hoursStalled} jam. Mohon segera ditinjau (Approve / Minta Revisi).",
+            ],
+            default => [
+                "[ESKALASI SLA] STATUS TERTAHAN {$hoursStalled} JAM",
+                "Halo {$picMentions} & {$coordMention}, mohon tindak lanjut segera pada tugas ini.",
+            ],
+        };
+
+        $statusLabel = ucwords(str_replace('_', ' ', (string) $task->status));
+
+        $lines = [
+            "*{$headerTitle}*",
+            $actionCallout,
+            '',
+            "Tugas: *#{$task->id}* — *{$task->name}*",
+            "Lingkup: {$scopeText}",
+            "Status Saat Ini: {$statusLabel} ({$hoursStalled} jam)",
+            "PIC: {$picMentions}",
+            '',
+            'Akses workspace tugas di:',
+            $workspaceUrl,
+        ];
+
+        return implode("\n", $lines);
+    }
+
+    /**
+     * --------------------------------------------------------------------------
+     * 12. TEMPLATE: DIGEST ACARA TANPA JOBDESK (EMPTY EVENT DIGEST)
+     * --------------------------------------------------------------------------
+     */
+    public static function emptyEventDigest(Event $event): string
+    {
+        $event->loadMissing(['coordinator', 'secretary', 'division']);
+        $leaders = collect([$event->coordinator, $event->secretary])
+            ->filter()
+            ->unique('id')
+            ->map(fn (User $u) => self::formatUserMention($u))
+            ->implode(', ');
+
+        if ($leaders === '') {
+            $leaders = 'Koordinator / Sekretaris Acara';
+        }
+
+        $eventDate = $event->event_date
+            ? $event->event_date->timezone('Asia/Makassar')->translatedFormat('d M Y')
+            : 'Belum ditentukan';
+
+        $statusLabel = ucwords((string) ($event->status ?? 'persiapan'));
+
+        $lines = [
+            '*[DIGEST KELENGKAPAN ACARA] ACARA BELUM MEMILIKI JOBDESK*',
+            "Halo {$leaders}, acara *{$event->name}* saat ini berstatus *{$statusLabel}* namun masih memiliki *0 tugas*.",
+            '',
+            "Tanggal Acara: {$eventDate}",
+            'Mohon segera menyusun dan mendistribusikan daftar jobdesk panitia melalui dashboard BantuKoor agar progres persiapan dapat dipantau tepat waktu.',
+        ];
+
+        return implode("\n", $lines);
+    }
+
+    /**
+     * --------------------------------------------------------------------------
+     * 13. TEMPLATE: DIGEST TUGAS TANPA TENGGAT WAKTU (NO-DEADLINE DIGEST)
+     * --------------------------------------------------------------------------
+     */
+    public static function noDeadlineDigest(
+        Collection $tasks,
+        string $contextLabel,
+        ?User $coordinator = null,
+        ?User $secretary = null
+    ): string {
+        $leaders = collect([$coordinator, $secretary])
+            ->filter()
+            ->unique('id')
+            ->map(fn (User $u) => self::formatUserMention($u))
+            ->implode(', ');
+
+        if ($leaders === '') {
+            $leaders = 'Koordinator / Sekretaris';
+        }
+
+        $lines = [
+            '*[DIGEST KELENGKAPAN] DAFTAR TUGAS TANPA TENGGAT WAKTU*',
+            "Lingkup: *{$contextLabel}*",
+            "Halo {$leaders}, terdapat *{$tasks->count()} tugas aktif* yang belum memiliki tenggat waktu (deadline):",
+            '',
+        ];
+
+        foreach ($tasks->values() as $idx => $task) {
+            $num = $idx + 1;
+            $picMentions = self::formatPicMentions($task);
+            $workspaceUrl = self::buildTaskWorkspaceUrl($task, false);
+            $lines[] = "{$num}. *#{$task->id}* — *{$task->name}*";
+            $lines[] = "   PIC: {$picMentions}";
+            $lines[] = "   Workspace: {$workspaceUrl}";
+        }
+
+        $lines[] = '';
+        $lines[] = 'Mohon segera tetapkan tanggal tenggat pada tugas di atas agar Reminder Engine BantuKoor dapat mengirimkan pengingat otomatis.';
+
+        return implode("\n", $lines);
+    }
+
+    /**
+     * --------------------------------------------------------------------------
+     * 14. TEMPLATE: PENGINGAT PROGRES PIC VIA GRUP + MENTION (H-3 / H-1)
+     * --------------------------------------------------------------------------
+     */
+    public static function personalPicReminder(Task $task, array $milestone, ?User $pic = null): string
+    {
+        $task->loadMissing(['event', 'division', 'coordinator', 'pic', 'pics']);
+        $workspaceUrl = self::buildTaskWorkspaceUrl($task, false);
+        $contextLabel = self::formatContextLabel($task);
+        $picMention = $pic ? self::formatUserMention($pic) : self::formatPicMentions($task);
+
+        $deadlineWita = $task->deadline
+            ? $task->deadline->copy()->timezone('Asia/Makassar')->translatedFormat('d M Y, H:i').' WITA'
+            : 'Tanpa tenggat';
+
+        $statusLabel = ucwords(str_replace('_', ' ', (string) ($task->status ?? 'belum dimulai')));
+        $badge = $milestone['badge'] ?? '[PENGINGAT]';
+        $pemberiTugas = $task->coordinator?->name ?? 'Koordinator';
+
+        $urgensiCatatan = ($milestone['key'] ?? '') === 'h-3'
+            ? 'Tenggat tinggal 3 hari lagi (H-3) dan status tugas masih Belum Dimulai. Mohon segera mulai pengerjaan dan perbarui statusnya.'
+            : 'Tenggat tugas jatuh besok (H-1) dan belum berstatus Menunggu Approval. Mohon segera selesaikan dan setor hasilnya hari ini.';
+
+        $lines = [
+            "*[PENGINGAT PROGRES {$badge}] BANTUKOOR*",
+            "Halo {$picMention},",
+            $urgensiCatatan,
+            '',
+            "Tugas: *#{$task->id}* — *{$task->name}*",
+            "Lingkup: {$contextLabel}",
+            "Pemberi Tugas: {$pemberiTugas}",
+            "Tenggat: {$deadlineWita}",
+            "Status Saat Ini: {$statusLabel}",
+            '',
+            'Buka workspace & setor hasil kerja di:',
+            $workspaceUrl,
+        ];
+
+        return implode("\n", $lines);
+    }
+
+    /**
+     * --------------------------------------------------------------------------
      * HELPER FORMATTING & MENTIONS
      * --------------------------------------------------------------------------
      */
@@ -429,6 +623,8 @@ class WhatsappMessageTemplates
 
         if (str_starts_with($digits, '0')) {
             $digits = '62'.substr($digits, 1);
+        } elseif (str_starts_with($digits, '8')) {
+            $digits = '62'.$digits;
         }
 
         return strlen($digits) >= 10 ? $digits : null;

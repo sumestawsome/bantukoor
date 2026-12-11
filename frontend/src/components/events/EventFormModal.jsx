@@ -30,6 +30,29 @@ import api from '../../lib/api';
 
 const DEFAULT_PALETTE = ['#0C8C5E', '#F97316', '#F59E0B', '#1E293B'];
 
+const EVENT_COMMITTEE_ROLES = [
+  { value: 'ketua_panitia', label: 'Ketua Panitia' },
+  { value: 'wakil_ketua', label: 'Wakil Ketua' },
+  { value: 'sekretaris', label: 'Sekretaris' },
+  { value: 'bendahara', label: 'Bendahara' },
+  { value: 'koor_sie', label: 'Koordinator Sie' },
+  { value: 'anggota_sie', label: 'Anggota Sie' },
+];
+
+const EVENT_COMMITTEE_ROLE_LABELS = EVENT_COMMITTEE_ROLES.reduce((acc, item) => {
+  acc[item.value] = item.label;
+  return acc;
+}, {});
+
+function getRoleBadgeVariant(role) {
+  if (role === 'ketua_panitia') return 'primary';
+  if (role === 'sekretaris' || role === 'wakil_ketua' || role === 'bendahara') {
+    return 'secondary';
+  }
+  if (role === 'koor_sie') return 'black';
+  return 'outline';
+}
+
 function buildInitialForm(event) {
   if (!event) {
     return {
@@ -40,6 +63,7 @@ function buildInitialForm(event) {
       coordinator_id: '',
       secretary_id: '',
       member_ids: [],
+      member_roles: {},
       whatsapp_group_id: '',
       whatsapp_group_name: '',
       color_palette: DEFAULT_PALETTE,
@@ -62,14 +86,32 @@ function buildInitialForm(event) {
   const canvaLink = ds?.links?.find?.((l) => l.service_type === 'canva');
 
   let memberIds = [];
+  const memberRoles = {};
   if (event.members && Array.isArray(event.members)) {
-    memberIds = event.members.map((m) => Number(m.id));
+    event.members.forEach((m) => {
+      const uid = Number(m.id);
+      if (!memberIds.includes(uid)) {
+        memberIds.push(uid);
+      }
+      memberRoles[uid] = {
+        role_in_event: m.pivot?.role_in_event || 'anggota_sie',
+        sie_name: m.pivot?.sie_name || '',
+      };
+    });
   }
-  if (event.coordinator_id && !memberIds.includes(Number(event.coordinator_id))) {
-    memberIds.push(Number(event.coordinator_id));
+  if (event.coordinator_id) {
+    const cid = Number(event.coordinator_id);
+    if (!memberIds.includes(cid)) {
+      memberIds.push(cid);
+    }
+    memberRoles[cid] = { role_in_event: 'ketua_panitia', sie_name: '' };
   }
-  if (event.secretary_id && !memberIds.includes(Number(event.secretary_id))) {
-    memberIds.push(Number(event.secretary_id));
+  if (event.secretary_id) {
+    const sid = Number(event.secretary_id);
+    if (!memberIds.includes(sid)) {
+      memberIds.push(sid);
+    }
+    memberRoles[sid] = { role_in_event: 'sekretaris', sie_name: '' };
   }
 
   return {
@@ -80,6 +122,7 @@ function buildInitialForm(event) {
     coordinator_id: event.coordinator_id ? String(event.coordinator_id) : '',
     secretary_id: event.secretary_id ? String(event.secretary_id) : '',
     member_ids: memberIds,
+    member_roles: memberRoles,
     whatsapp_group_id: event.whatsapp_group_id || '',
     whatsapp_group_name: event.whatsapp_group_name || '',
     color_palette: colors,
@@ -129,6 +172,8 @@ function EventFormModalInner({ onClose, onSaved, onMemberCreated, event, members
   const [quickName, setQuickName] = useState('');
   const [quickWa, setQuickWa] = useState('');
   const [quickOrigin, setQuickOrigin] = useState('');
+  const [quickRole, setQuickRole] = useState('anggota_sie');
+  const [quickSieName, setQuickSieName] = useState('');
   const [quickError, setQuickError] = useState('');
   const [quickLoading, setQuickLoading] = useState(false);
 
@@ -147,19 +192,74 @@ function EventFormModalInner({ onClose, onSaved, onMemberCreated, event, members
   const updateField = (field, value) => {
     setForm((prev) => {
       const next = { ...prev, [field]: value };
-      if (field === 'coordinator_id' && value) {
-        const num = Number(value);
-        if (!next.member_ids.includes(num)) {
-          next.member_ids = [...next.member_ids, num];
+      const nextRoles = { ...(prev.member_roles || {}) };
+
+      if (field === 'coordinator_id') {
+        const oldCoord = prev.coordinator_id ? Number(prev.coordinator_id) : null;
+        if (oldCoord && oldCoord !== Number(value) && nextRoles[oldCoord]?.role_in_event === 'ketua_panitia') {
+          nextRoles[oldCoord] = { role_in_event: 'anggota_sie', sie_name: '' };
         }
-      }
-      if (field === 'secretary_id' && value) {
-        const num = Number(value);
-        if (!next.member_ids.includes(num)) {
-          next.member_ids = [...next.member_ids, num];
+        if (value) {
+          const num = Number(value);
+          if (!next.member_ids.includes(num)) {
+            next.member_ids = [...next.member_ids, num];
+          }
+          nextRoles[num] = { role_in_event: 'ketua_panitia', sie_name: '' };
         }
+        next.member_roles = nextRoles;
       }
+
+      if (field === 'secretary_id') {
+        const oldSec = prev.secretary_id ? Number(prev.secretary_id) : null;
+        if (oldSec && oldSec !== Number(value) && nextRoles[oldSec]?.role_in_event === 'sekretaris') {
+          nextRoles[oldSec] = { role_in_event: 'anggota_sie', sie_name: '' };
+        }
+        if (value) {
+          const num = Number(value);
+          if (!next.member_ids.includes(num)) {
+            next.member_ids = [...next.member_ids, num];
+          }
+          nextRoles[num] = { role_in_event: 'sekretaris', sie_name: '' };
+        }
+        next.member_roles = nextRoles;
+      }
+
       return next;
+    });
+  };
+
+  const updateMemberRole = (memberId, roleInEvent) => {
+    const numId = Number(memberId);
+    setForm((prev) => {
+      const current = prev.member_roles?.[numId] || { role_in_event: 'anggota_sie', sie_name: '' };
+      const keepSie = roleInEvent === 'koor_sie' || roleInEvent === 'anggota_sie';
+      return {
+        ...prev,
+        member_roles: {
+          ...(prev.member_roles || {}),
+          [numId]: {
+            role_in_event: roleInEvent,
+            sie_name: keepSie ? current.sie_name || '' : '',
+          },
+        },
+      };
+    });
+  };
+
+  const updateMemberSie = (memberId, sieName) => {
+    const numId = Number(memberId);
+    setForm((prev) => {
+      const current = prev.member_roles?.[numId] || { role_in_event: 'anggota_sie', sie_name: '' };
+      return {
+        ...prev,
+        member_roles: {
+          ...(prev.member_roles || {}),
+          [numId]: {
+            ...current,
+            sie_name: sieName,
+          },
+        },
+      };
     });
   };
 
@@ -174,13 +274,25 @@ function EventFormModalInner({ onClose, onSaved, onMemberCreated, event, members
       const nextIds = exists
         ? prev.member_ids.filter((id) => id !== numId)
         : [...prev.member_ids, numId];
-      return { ...prev, member_ids: nextIds };
+      const nextRoles = { ...(prev.member_roles || {}) };
+      if (!exists && !nextRoles[numId]) {
+        nextRoles[numId] = { role_in_event: 'anggota_sie', sie_name: '' };
+      }
+      return { ...prev, member_ids: nextIds, member_roles: nextRoles };
     });
   };
 
   const handleSelectAllMembers = () => {
     const allIds = (memberOptions || []).map((m) => Number(m.id));
-    setForm((prev) => ({ ...prev, member_ids: allIds }));
+    setForm((prev) => {
+      const nextRoles = { ...(prev.member_roles || {}) };
+      allIds.forEach((uid) => {
+        if (!nextRoles[uid]) {
+          nextRoles[uid] = { role_in_event: 'anggota_sie', sie_name: '' };
+        }
+      });
+      return { ...prev, member_ids: allIds, member_roles: nextRoles };
+    });
   };
 
   const handleResetCoreMembers = () => {
@@ -214,6 +326,7 @@ function EventFormModalInner({ onClose, onSaved, onMemberCreated, event, members
       if (res?.data?.success) {
         const newMember = res.data.data;
         const newId = Number(newMember.id);
+        const keepSie = quickRole === 'koor_sie' || quickRole === 'anggota_sie';
 
         setCreatedMembers((prev) => {
           if (prev.some((m) => Number(m.id) === newId)) return prev;
@@ -221,8 +334,20 @@ function EventFormModalInner({ onClose, onSaved, onMemberCreated, event, members
         });
 
         setForm((prev) => {
-          if (prev.member_ids.includes(newId)) return prev;
-          return { ...prev, member_ids: [newId, ...prev.member_ids] };
+          const nextIds = prev.member_ids.includes(newId)
+            ? prev.member_ids
+            : [newId, ...prev.member_ids];
+          return {
+            ...prev,
+            member_ids: nextIds,
+            member_roles: {
+              ...(prev.member_roles || {}),
+              [newId]: {
+                role_in_event: quickRole,
+                sie_name: keepSie ? quickSieName.trim() : '',
+              },
+            },
+          };
         });
 
         onMemberCreated?.(newMember);
@@ -230,6 +355,8 @@ function EventFormModalInner({ onClose, onSaved, onMemberCreated, event, members
         setQuickName('');
         setQuickWa('');
         setQuickOrigin('');
+        setQuickRole('anggota_sie');
+        setQuickSieName('');
         setShowQuickAdd(false);
       } else {
         setQuickError(res?.data?.message || 'Gagal menambahkan anggota.');
@@ -287,6 +414,24 @@ function EventFormModalInner({ onClose, onSaved, onMemberCreated, event, members
     setLoading(true);
     setErrorMessage('');
 
+    const structuredMembers = form.member_ids.map((uid) => {
+      const numId = Number(uid);
+      if (form.coordinator_id && numId === Number(form.coordinator_id)) {
+        return { user_id: numId, role_in_event: 'ketua_panitia', sie_name: null };
+      }
+      if (form.secretary_id && numId === Number(form.secretary_id)) {
+        return { user_id: numId, role_in_event: 'sekretaris', sie_name: null };
+      }
+      const meta = form.member_roles?.[numId] || {};
+      const role = meta.role_in_event || 'anggota_sie';
+      const keepSie = role === 'koor_sie' || role === 'anggota_sie';
+      return {
+        user_id: numId,
+        role_in_event: role,
+        sie_name: keepSie ? (meta.sie_name || '').trim() || null : null,
+      };
+    });
+
     const payload = {
       name: form.name.trim(),
       description: form.description.trim() || null,
@@ -295,6 +440,7 @@ function EventFormModalInner({ onClose, onSaved, onMemberCreated, event, members
       coordinator_id: form.coordinator_id ? Number(form.coordinator_id) : null,
       secretary_id: form.secretary_id ? Number(form.secretary_id) : null,
       member_ids: form.member_ids,
+      members: structuredMembers,
       whatsapp_group_id: form.whatsapp_group_id.trim() || null,
       whatsapp_group_name: form.whatsapp_group_name.trim() || null,
       color_palette: form.color_palette,
@@ -535,7 +681,7 @@ function EventFormModalInner({ onClose, onSaved, onMemberCreated, event, members
                       value={quickWa}
                       onChange={(e) => setQuickWa(e.target.value)}
                       placeholder="Contoh: 08573711xxxx"
-                      className="font-mono"
+                      className="font-mono tabular-nums"
                     />
                     <Input
                       label="Keterangan Asal (Opsional)"
@@ -543,6 +689,23 @@ function EventFormModalInner({ onClose, onSaved, onMemberCreated, event, members
                       onChange={(e) => setQuickOrigin(e.target.value)}
                       placeholder="Panitia Oprec / Divisi Acara"
                     />
+                  </div>
+
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                    <Select
+                      label="Jabatan Kepanitiaan"
+                      value={quickRole}
+                      onChange={(e) => setQuickRole(e.target.value)}
+                      options={EVENT_COMMITTEE_ROLES}
+                    />
+                    {(quickRole === 'koor_sie' || quickRole === 'anggota_sie') && (
+                      <Input
+                        label="Nama Sie (Opsional)"
+                        value={quickSieName}
+                        onChange={(e) => setQuickSieName(e.target.value)}
+                        placeholder="Contoh: Sie PDD, Sie Acara, Sie Konsumsi"
+                      />
+                    )}
                   </div>
 
                   <div className="flex items-center justify-end gap-2 pt-1">
@@ -580,47 +743,94 @@ function EventFormModalInner({ onClose, onSaved, onMemberCreated, event, members
                     const isCore = isCoord || isSec;
                     const isChecked = isCore || form.member_ids.includes(Number(m.id));
                     const waVal = m.whatsapp_number || m.phone;
+                    const roleMeta = form.member_roles?.[Number(m.id)] || {};
+                    const currentRole = isCoord
+                      ? 'ketua_panitia'
+                      : isSec
+                      ? 'sekretaris'
+                      : roleMeta.role_in_event || 'anggota_sie';
+                    const currentSie = roleMeta.sie_name || '';
+                    const isSieRole = currentRole === 'koor_sie' || currentRole === 'anggota_sie';
+                    const roleLabel =
+                      EVENT_COMMITTEE_ROLE_LABELS[currentRole] || 'Anggota Sie';
 
                     return (
                       <div
                         key={m.id}
-                        onClick={() => !isCore && toggleMember(m.id)}
-                        className={`flex items-center justify-between p-3 transition-colors ${
-                          isCore
-                            ? 'bg-amber-50/40 cursor-default'
-                            : 'hover:bg-slate-50 cursor-pointer'
+                        className={`p-3 transition-colors space-y-2.5 ${
+                          isCore ? 'bg-amber-50/40' : 'hover:bg-slate-50'
                         }`}
                       >
-                        <div className="flex items-center gap-3 min-w-0">
-                          <Checkbox
-                            checked={isChecked}
-                            disabled={isCore}
-                            onChange={() => toggleMember(m.id)}
-                          />
-                          <div className="min-w-0">
-                            <div className="flex flex-wrap items-center gap-2">
-                              <span className="text-xs font-bold text-slate-900">{m.name}</span>
-                              {m.nickname && (
-                                <Text variant="mono" className="text-[10px] text-slate-500">
-                                  ({m.nickname})
-                                </Text>
-                              )}
-                              {isCoord && <Badge variant="primary">KETUA PANITIA</Badge>}
-                              {isSec && <Badge variant="secondary">SEKRETARIS</Badge>}
+                        <div
+                          onClick={() => !isCore && toggleMember(m.id)}
+                          className={`flex items-center justify-between gap-3 ${
+                            isCore ? 'cursor-default' : 'cursor-pointer'
+                          }`}
+                        >
+                          <div className="flex items-center gap-3 min-w-0">
+                            <Checkbox
+                              checked={isChecked}
+                              disabled={isCore}
+                              onChange={() => toggleMember(m.id)}
+                            />
+                            <div className="min-w-0">
+                              <div className="flex flex-wrap items-center gap-2">
+                                <span className="text-xs font-bold text-slate-900">{m.name}</span>
+                                {m.nickname && (
+                                  <Text variant="mono" className="text-[10px] text-slate-500">
+                                    ({m.nickname})
+                                  </Text>
+                                )}
+                                {isChecked && (
+                                  <Badge
+                                    variant={getRoleBadgeVariant(currentRole)}
+                                    className="rounded-none"
+                                  >
+                                    {roleLabel}
+                                    {isSieRole && currentSie ? ` — ${currentSie}` : ''}
+                                  </Badge>
+                                )}
+                              </div>
+                              <Text variant="mono" className="text-[11px] tabular-nums mt-0.5">
+                                {waVal ? (
+                                  <span className="text-slate-700">WA: {waVal}</span>
+                                ) : (
+                                  <span className="text-slate-400 italic">Nomor WA belum diatur</span>
+                                )}
+                              </Text>
                             </div>
-                            <Text variant="mono" className="text-[11px] mt-0.5">
-                              {waVal ? (
-                                <span className="text-slate-700">WA: {waVal}</span>
-                              ) : (
-                                <span className="text-slate-400 italic">Nomor WA belum diatur</span>
-                              )}
-                            </Text>
                           </div>
+
+                          <Badge
+                            variant={isChecked ? 'primary' : 'neutral'}
+                            className="rounded-none shrink-0"
+                          >
+                            {isChecked ? 'Terpilih' : 'Belum'}
+                          </Badge>
                         </div>
 
-                        <Badge variant={isChecked ? 'primary' : 'neutral'}>
-                          {isChecked ? 'Terpilih' : 'Belum'}
-                        </Badge>
+                        {isChecked && (
+                          <div
+                            onClick={(e) => e.stopPropagation()}
+                            className="pl-7 pt-2 border-t border-slate-200 grid grid-cols-1 sm:grid-cols-2 gap-2.5"
+                          >
+                            <Select
+                              label="Jabatan Panitia"
+                              value={currentRole}
+                              disabled={isCore}
+                              onChange={(e) => updateMemberRole(m.id, e.target.value)}
+                              options={EVENT_COMMITTEE_ROLES}
+                            />
+                            {isSieRole && (
+                              <Input
+                                label="Nama Sie (Opsional)"
+                                value={currentSie}
+                                onChange={(e) => updateMemberSie(m.id, e.target.value)}
+                                placeholder="Contoh: Sie PDD, Sie Acara, Sie Perlengkapan"
+                              />
+                            )}
+                          </div>
+                        )}
                       </div>
                     );
                   })

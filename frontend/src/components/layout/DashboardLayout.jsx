@@ -13,6 +13,7 @@ import {
   Palette,
   Settings,
   Shield,
+  UserCog,
   Users,
   X,
 } from 'lucide-react';
@@ -36,6 +37,7 @@ const NAV_ITEMS = [
   { label: 'Acara', to: '/dashboard/events', icon: Flag },
   { label: 'Anggota', to: '/dashboard/members', icon: Users },
   { label: 'Bank Referensi', to: '/dashboard/references', icon: FolderOpen },
+  { label: 'Profil Saya', to: '/dashboard/profile', icon: UserCog },
   { label: 'Pengaturan WA', to: '/dashboard/settings', icon: Settings },
 ];
 
@@ -53,9 +55,9 @@ export default function DashboardLayout({ children }) {
 
   const visibleNavItems = isSuperAdminUser
     ? [
-        ...NAV_ITEMS,
-        { label: 'UI Kit / Design System', to: '/dashboard/design-system', icon: Palette },
-      ]
+      ...NAV_ITEMS,
+      { label: 'UI Kit / Design System', to: '/dashboard/design-system', icon: Palette },
+    ]
     : NAV_ITEMS;
 
   const handleLogout = async () => {
@@ -215,7 +217,7 @@ export default function DashboardLayout({ children }) {
         </header>
 
         {/* Konten Halaman */}
-        <main className="flex-1 p-4 lg:p-6 max-w-7xl w-full mx-auto">
+        <main className="flex-1 min-w-0 p-4 lg:p-6 max-w-7xl w-full mx-auto">
           {children || <Outlet />}
         </main>
       </div>

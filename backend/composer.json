@@ -45,6 +45,10 @@
             "Composer\\Config::disableProcessTimeout",
             "@php artisan dev"
         ],
+        "serve:fast": [
+            "Composer\\Config::disableProcessTimeout",
+            "@php -r \"putenv('PHP_CLI_SERVER_WORKERS=4'); passthru(PHP_BINARY . ' artisan serve --host=127.0.0.1 --port=8000', \\$code); exit(\\$code);\""
+        ],
         "test": [
             "@php artisan config:clear --ansi @no_additional_args",
             "@php artisan test"

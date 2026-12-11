@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import {
   ExternalLink,
   File,
@@ -22,9 +22,11 @@ import {
   Heading,
   Modal,
   SearchInput,
+  Skeleton,
   Text,
   useToast,
 } from '@/components/ui';
+import { cachedGet } from '../../lib/queryCache';
 
 function getFileIcon(mimeType = '', name = '') {
   const lowerName = name.toLowerCase();
@@ -53,12 +55,41 @@ function getFileIcon(mimeType = '', name = '') {
 export default function ReferenceDetailModal({ reference, onClose }) {
   const toast = useToast();
   const [fileSearch, setFileSearch] = useState('');
+  const [detailData, setDetailData] = useState(null);
+  const [settledId, setSettledId] = useState(null);
+
+  const needsDetailFetch = Boolean(
+    reference?.id && !Array.isArray(reference.files) && (Number(reference.files_count) > 0 || !reference.style_notes)
+  );
+  const loadingDetail = needsDetailFetch && settledId !== reference?.id;
+
+  useEffect(() => {
+    if (!needsDetailFetch || !reference?.id) return undefined;
+    let cancelled = false;
+    const targetId = reference.id;
+
+    cachedGet(`/references/${targetId}`, { ttlMs: 120000 })
+      .then((res) => {
+        if (!cancelled && res?.data?.data) {
+          setDetailData(res.data.data);
+        }
+      })
+      .catch(() => {})
+      .finally(() => {
+        if (!cancelled) setSettledId(targetId);
+      });
+
+    return () => {
+      cancelled = true;
+    };
+  }, [needsDetailFetch, reference?.id]);
 
   if (!reference) return null;
 
-  const files = Array.isArray(reference.files) ? reference.files : [];
-  const colorPalette = Array.isArray(reference.color_palette) ? reference.color_palette : [];
-  const keywords = Array.isArray(reference.keywords) ? reference.keywords : [];
+  const activeReference = detailData?.id === reference.id ? { ...reference, ...detailData } : reference;
+  const files = Array.isArray(activeReference.files) ? activeReference.files : [];
+  const colorPalette = Array.isArray(activeReference.color_palette) ? activeReference.color_palette : [];
+  const keywords = Array.isArray(activeReference.keywords) ? activeReference.keywords : [];
 
   const filteredFiles = files.filter((f) => {
     if (!fileSearch.trim()) return true;
@@ -154,7 +185,7 @@ export default function ReferenceDetailModal({ reference, onClose }) {
               Catatan Desain &amp; Arahan Visual
             </Text>
             <p className="text-slate-700 whitespace-pre-line leading-relaxed">
-              {reference.style_notes || 'Tidak ada catatan visual khusus.'}
+              {activeReference.style_notes || 'Tidak ada catatan visual khusus.'}
             </p>
           </div>
 
@@ -221,7 +252,11 @@ export default function ReferenceDetailModal({ reference, onClose }) {
             </CardHeader>
 
             <CardContent className="p-0">
-              {files.length === 0 ? (
+              {loadingDetail && files.length === 0 ? (
+                <div className="p-4 space-y-2">
+                  <Skeleton variant="text" lines={3} />
+                </div>
+              ) : files.length === 0 ? (
                 <div className="p-6 text-center text-slate-400 text-xs">
                   Tidak ada file inventaris spesifik di dalam folder ini.
                 </div>

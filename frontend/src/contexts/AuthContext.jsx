@@ -1,59 +1,92 @@
 import { createContext, useContext, useEffect, useState } from 'react';
 import axios from 'axios';
 import api from '../lib/api';
+import { cachedGet, clearQueryCache } from '../lib/queryCache';
+
+const TOKEN_KEY = 'bantukoor_token';
+const USER_SNAPSHOT_KEY = 'bantukoor_user_snapshot';
+const LEGACY_USER_KEY = 'bantukoor_user';
 
 const AuthContext = createContext({
   user: null,
   token: null,
   activeOrmawa: null,
-  isLoading: true,
+  isLoading: false,
   login: async () => ({ success: false, message: '' }),
   register: async () => ({ success: false, message: '' }),
+  updateUser: () => {},
   logout: async () => {},
 });
 
-function readStoredUser() {
+function readUserSnapshot() {
   try {
-    const raw = localStorage.getItem('bantukoor_user');
-    return raw ? JSON.parse(raw) : null;
+    const raw =
+      localStorage.getItem(USER_SNAPSHOT_KEY) ||
+      localStorage.getItem(LEGACY_USER_KEY);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw);
+    if (parsed && !localStorage.getItem(USER_SNAPSHOT_KEY)) {
+      localStorage.setItem(USER_SNAPSHOT_KEY, raw);
+    }
+    return parsed;
   } catch {
     return null;
   }
 }
 
+function writeUserSnapshot(profile) {
+  if (profile) {
+    const serialized = JSON.stringify(profile);
+    localStorage.setItem(USER_SNAPSHOT_KEY, serialized);
+    localStorage.setItem(LEGACY_USER_KEY, serialized);
+  } else {
+    localStorage.removeItem(USER_SNAPSHOT_KEY);
+    localStorage.removeItem(LEGACY_USER_KEY);
+  }
+}
+
+function clearSessionStorage() {
+  clearQueryCache();
+  localStorage.removeItem(TOKEN_KEY);
+  localStorage.removeItem(USER_SNAPSHOT_KEY);
+  localStorage.removeItem(LEGACY_USER_KEY);
+}
+
 export function AuthProvider({ children }) {
-  const [token, setToken] = useState(() => localStorage.getItem('bantukoor_token'));
-  const [user, setUser] = useState(() => readStoredUser());
+  const [token, setToken] = useState(() => localStorage.getItem(TOKEN_KEY));
+  const [user, setUser] = useState(() => readUserSnapshot());
   const [isLoading, setIsLoading] = useState(() =>
-    Boolean(localStorage.getItem('bantukoor_token')),
+    Boolean(localStorage.getItem(TOKEN_KEY) && !readUserSnapshot()),
   );
 
   const activeOrmawa = user?.ormawa || null;
 
   useEffect(() => {
-    const storedToken = localStorage.getItem('bantukoor_token');
+    const storedToken = localStorage.getItem(TOKEN_KEY);
     if (!storedToken) {
       return undefined;
     }
 
     let cancelled = false;
 
-    api
-      .get('/auth/me')
+    // Revalidasi diam-diam di latar belakang agar UI langsung tampil dari cache snapshot
+    cachedGet('/auth/me', { ttlMs: 15000 })
       .then((res) => {
         if (cancelled) return;
         const profile = res.data?.data;
         if (profile) {
           setUser(profile);
-          localStorage.setItem('bantukoor_user', JSON.stringify(profile));
+          writeUserSnapshot(profile);
         }
       })
-      .catch(() => {
+      .catch((error) => {
         if (cancelled) return;
-        localStorage.removeItem('bantukoor_token');
-        localStorage.removeItem('bantukoor_user');
-        setToken(null);
-        setUser(null);
+        const status = error?.response?.status;
+        if (status === 401 || status === 403) {
+          clearSessionStorage();
+          setToken(null);
+          setUser(null);
+        }
       })
       .finally(() => {
         if (!cancelled) {
@@ -72,10 +105,11 @@ export function AuthProvider({ children }) {
       const { data, message } = res.data || {};
 
       if (data?.token) {
+        clearQueryCache();
         setToken(data.token);
         setUser(data.user);
-        localStorage.setItem('bantukoor_token', data.token);
-        localStorage.setItem('bantukoor_user', JSON.stringify(data.user));
+        localStorage.setItem(TOKEN_KEY, data.token);
+        writeUserSnapshot(data.user);
         return {
           success: true,
           message: message || 'Login berhasil',
@@ -111,10 +145,11 @@ export function AuthProvider({ children }) {
       const { data, message } = res.data || {};
 
       if (data?.token) {
+        clearQueryCache();
         setToken(data.token);
         setUser(data.user);
-        localStorage.setItem('bantukoor_token', data.token);
-        localStorage.setItem('bantukoor_user', JSON.stringify(data.user));
+        localStorage.setItem(TOKEN_KEY, data.token);
+        writeUserSnapshot(data.user);
       }
 
       return {
@@ -140,6 +175,11 @@ export function AuthProvider({ children }) {
     }
   };
 
+  const updateUser = (nextUser) => {
+    setUser(nextUser || null);
+    writeUserSnapshot(nextUser || null);
+  };
+
   const logout = async () => {
     try {
       if (token) {
@@ -150,8 +190,7 @@ export function AuthProvider({ children }) {
     } finally {
       setToken(null);
       setUser(null);
-      localStorage.removeItem('bantukoor_token');
-      localStorage.removeItem('bantukoor_user');
+      clearSessionStorage();
     }
   };
 
@@ -164,6 +203,7 @@ export function AuthProvider({ children }) {
         isLoading,
         login,
         register,
+        updateUser,
         logout,
       }}
     >

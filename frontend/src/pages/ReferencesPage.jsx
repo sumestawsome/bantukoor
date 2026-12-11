@@ -28,6 +28,7 @@ import {
 } from '@/components/ui';
 import ReferenceDetailModal from '../components/references/ReferenceDetailModal';
 import api from '../lib/api';
+import { cachedGet } from '../lib/queryCache';
 
 const DESIGN_TYPE_VARIANTS = {
   poster: 'primary',
@@ -97,8 +98,7 @@ export default function ReferencesPage() {
     if (year) params.year = year;
     if (source) params.source = source;
 
-    api
-      .get('/references', { params })
+    cachedGet('/references', { params, ttlMs: 30000, force: refreshKey > 0 })
       .then((res) => {
         if (cancelled) return;
         const data = res.data?.data || [];
@@ -341,6 +341,7 @@ export default function ReferencesPage() {
         <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
           {references.map((ref) => {
             const files = Array.isArray(ref.files) ? ref.files : [];
+            const filesCount = Number(ref.files_count ?? files.length) || 0;
             const palette = Array.isArray(ref.color_palette) ? ref.color_palette : [];
             const badgeVariant = DESIGN_TYPE_VARIANTS[ref.design_type] || 'neutral';
 
@@ -350,7 +351,7 @@ export default function ReferencesPage() {
                   <div className="flex flex-wrap items-center gap-1.5">
                     <Badge variant="neutral">{ref.year || '2025'}</Badge>
                     <Badge variant={badgeVariant}>{ref.design_type || 'desain'}</Badge>
-                    {files.length > 0 && <Badge variant="outline">{files.length} file</Badge>}
+                    {filesCount > 0 && <Badge variant="outline">{filesCount} file</Badge>}
                   </div>
 
                   <div>

@@ -7,6 +7,23 @@
 <a href="https://packagist.org/packages/laravel/framework"><img src="https://img.shields.io/packagist/l/laravel/framework" alt="License"></a>
 </p>
 
+## Menjalankan Server Lokal BantuKoor (Performa Tinggi)
+
+Untuk menghindari latensi antrean *single-thread* dan jeda resolusi IPv6 (`localhost` vs `127.0.0.1`) saat pengembangan lokal:
+
+- **Linux / macOS / WSL / Git Bash (Multi-Worker PHP Built-in Server):**
+  ```bash
+  PHP_CLI_SERVER_WORKERS=4 php artisan serve --host=127.0.0.1 --port=8000
+  ```
+  Atau melalui skrip Composer:
+  ```bash
+  composer serve:fast
+  ```
+- **Windows (Laragon / Apache / Nginx — Direkomendasikan):**
+  Di Windows, server bawaan PHP CLI tidak mendukung `fork()` *multi-worker* secara native. Untuk performa request paralel (`Promise.all` dari dashboard React) tanpa antrean, jalankan backend via Virtual Host **Laragon Apache / Nginx** (atau arahkan `VITE_API_URL` ke domain lokal `.test` / `http://127.0.0.1:8000/api`).
+
+---
+
 ## About Laravel
 
 Laravel is a web application framework with expressive, elegant syntax. We believe development must be an enjoyable and creative experience to be truly fulfilling. Laravel takes the pain out of development by easing common tasks used in many web projects, such as:

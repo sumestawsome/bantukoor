@@ -43,14 +43,25 @@ return [
 
     'groq' => [
         'key' => env('GROQ_API_KEY'),
+        'enabled' => filter_var(env('GROQ_ENABLED', true), FILTER_VALIDATE_BOOLEAN),
         'stt_model' => env('GROQ_STT_MODEL', 'whisper-large-v3-turbo'),
         'model' => env('GROQ_MODEL', 'openai/gpt-oss-120b'),
         'fallback_model' => env('GROQ_FALLBACK_MODEL', 'openai/gpt-oss-20b'),
+        'chat_model' => env('GROQ_CHAT_MODEL', env('GROQ_MODEL', 'openai/gpt-oss-120b')),
     ],
 
     'gemini' => [
         'key' => env('GEMINI_API_KEY'),
-        'model' => env('GEMINI_MODEL', 'gemini-3.8-flash'),
+        'enabled' => filter_var(env('GEMINI_ENABLED', true), FILTER_VALIDATE_BOOLEAN),
+        'model' => env('GEMINI_MODEL', 'gemini-3.5-flash-lite'),
+        'chat_model' => env('GEMINI_CHAT_MODEL', 'gemini-3.5-flash-lite'),
+    ],
+
+    'ai' => [
+        'preferred_provider' => env('AI_PREFERRED_PROVIDER', 'gemini'),
+        'connect_timeout' => (int) env('AI_CONNECT_TIMEOUT', 3),
+        'request_timeout' => (int) env('AI_REQUEST_TIMEOUT', 8),
+        'health_check_interval_minutes' => (int) env('AI_HEALTH_CHECK_INTERVAL', 15),
     ],
 
     'firebase' => [
@@ -63,10 +74,12 @@ return [
     'whatsapp' => [
         'provider' => env('WA_GATEWAY_PROVIDER', 'gowa'),
         'mode' => env('WA_ENV_MODE', 'sandbox'),
-        'sandbox_group_id' => env('WA_SANDBOX_GROUP_ID'),
+        'sandbox_group_id' => env('WA_SANDBOX_GROUP_ID') ?: '120363432766465224@g.us',
         'division_group_id' => env('WA_DIVISION_GROUP_ID'),
         'reminder_enabled' => env('WA_REMINDER_ENABLED', true),
         'reminder_hour' => env('WA_REMINDER_HOUR', '12:00'),
+        'strict_allowlist_enabled' => filter_var(env('WA_STRICT_ALLOWLIST_ENABLED', true), FILTER_VALIDATE_BOOLEAN),
+        'allowed_targets' => env('WA_ALLOWED_TARGETS') ?: '120363432766465224@g.us',
 
         // GOWA VPS REST API
         'gowa_base_url' => env('GOWA_BASE_URL', 'https://wa.sumestawsome.xyz'),
@@ -84,8 +97,9 @@ return [
         'green_api_id_instance' => env('GREEN_API_ID_INSTANCE', '710722801308'),
         'green_api_token_instance' => env('GREEN_API_TOKEN_INSTANCE'),
 
-        // Cron Secret Token
-        'cron_secret_token' => env('CRON_SECRET_TOKEN', 'bantukoor-cron-2026'),
+        // Cron Secret Token & Webhook Secret (tanpa fallback dev di production)
+        'cron_secret_token' => env('CRON_SECRET_TOKEN', env('APP_ENV', 'production') === 'production' ? null : 'bantukoor-cron-2026'),
+        'webhook_secret' => env('WA_WEBHOOK_SECRET', env('APP_ENV', 'production') === 'production' ? null : 'bantukoor-webhook-2026'),
     ],
 
     'gowa' => [
@@ -103,7 +117,7 @@ return [
     ],
 
     'cron' => [
-        'secret_token' => env('CRON_SECRET_TOKEN', 'bantukoor-cron-2026'),
+        'secret_token' => env('CRON_SECRET_TOKEN', env('APP_ENV', 'production') === 'production' ? null : 'bantukoor-cron-2026'),
     ],
 
 ];

@@ -43,6 +43,7 @@ import MemberDetailModal from '../components/members/MemberDetailModal';
 import MemberFormModal from '../components/members/MemberFormModal';
 import { useAuth } from '../contexts/AuthContext';
 import api from '../lib/api';
+import { cachedGet } from '../lib/queryCache';
 import { canManageMembers } from '../lib/permissions';
 import {
   EVENT_ROLE_LABELS,
@@ -67,11 +68,11 @@ function formatEventMemberBadge(em) {
   return `${roleTitle} - ${eventTag}`;
 }
 
-async function fetchMembersBundle() {
+async function fetchMembersBundle({ force = false } = {}) {
   const [membersRes, divisionsRes, eventsRes] = await Promise.all([
-    api.get('/members'),
-    api.get('/divisions').catch(() => null),
-    api.get('/events').catch(() => null),
+    cachedGet('/members', { force, ttlMs: 30000 }),
+    cachedGet('/divisions', { force, ttlMs: 60000 }).catch(() => null),
+    cachedGet('/events', { force, ttlMs: 30000 }).catch(() => null),
   ]);
 
   return {
@@ -138,7 +139,7 @@ export default function MembersPage() {
     setIsLoading(true);
     setLoadError(null);
     try {
-      const bundle = await fetchMembersBundle();
+      const bundle = await fetchMembersBundle({ force: true });
       setMembers(bundle.members);
       setDivisions(bundle.divisions);
       setEvents(bundle.events);

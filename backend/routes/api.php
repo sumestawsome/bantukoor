@@ -1,6 +1,7 @@
 <?php
 
 use App\Http\Controllers\Api\AuthController;
+use App\Http\Controllers\Api\CalendarController;
 use App\Http\Controllers\Api\CampusController;
 use App\Http\Controllers\Api\DesignSystemController;
 use App\Http\Controllers\Api\DivisionController;
@@ -8,10 +9,13 @@ use App\Http\Controllers\Api\EventController;
 use App\Http\Controllers\Api\MemberController;
 use App\Http\Controllers\Api\OrmawaController;
 use App\Http\Controllers\Api\ReferenceController;
+use App\Http\Controllers\Api\ReportExportController;
+use App\Http\Controllers\Api\RiskController;
 use App\Http\Controllers\Api\SettingController;
 use App\Http\Controllers\Api\TaskChecklistController;
 use App\Http\Controllers\Api\TaskController;
 use App\Http\Controllers\Api\TaskUploadController;
+use App\Http\Controllers\Api\WhatsappWebhookController;
 use Illuminate\Support\Facades\Route;
 
 /*
@@ -26,19 +30,23 @@ Route::prefix('auth')->group(function () {
     Route::post('/login', [AuthController::class, 'login']);
 });
 
-// Workspace Jobdesk Landing Page (Public / Token Auth)
+// Workspace Jobdesk Landing Page (Public Read-Only)
 Route::get('/jobdesk/{scopeSlug}/{picSlug}/{taskNumber}', [TaskController::class, 'showBySlug']);
-Route::post('/jobdesk/{id}/submit-result', [TaskController::class, 'submitResult']);
-Route::post('/jobdesk/{taskId}/uploads', [TaskUploadController::class, 'store']);
-Route::match(['put', 'patch'], '/jobdesk/{taskId}/uploads/{id}', [TaskUploadController::class, 'update']);
-Route::delete('/jobdesk/{taskId}/uploads/{id}', [TaskUploadController::class, 'destroy']);
 
 // Authenticated Routes (Laravel Sanctum)
 Route::middleware('auth:sanctum')->group(function () {
+
+    // Jobdesk Workspace Mutations (Membutuhkan Login & Verifikasi Kepemilikan)
+    Route::post('/jobdesk/{id}/submit-result', [TaskController::class, 'submitResult']);
+    Route::post('/jobdesk/{taskId}/uploads', [TaskUploadController::class, 'store']);
+    Route::match(['put', 'patch'], '/jobdesk/{taskId}/uploads/{id}', [TaskUploadController::class, 'update']);
+    Route::delete('/jobdesk/{taskId}/uploads/{id}', [TaskUploadController::class, 'destroy']);
     
     // Auth Session & Profile
     Route::prefix('auth')->group(function () {
         Route::get('/me', [AuthController::class, 'me']);
+        Route::match(['put', 'patch'], '/profile', [AuthController::class, 'updateProfile']);
+        Route::match(['put', 'patch'], '/password', [AuthController::class, 'updatePassword']);
         Route::post('/logout', [AuthController::class, 'logout']);
     });
 
@@ -78,7 +86,10 @@ Route::middleware('auth:sanctum')->group(function () {
     // Design Systems (Polymorphic Event / Division)
     Route::post('/design-systems', [DesignSystemController::class, 'store']);
 
-    // Tasks Core Management
+    // Tasks Core Management, Interactive Calendar, Risk Engine & Export
+    Route::get('/calendar', [CalendarController::class, 'index']);
+    Route::get('/risk-summary', [RiskController::class, 'index']);
+    Route::get('/reports/export', [ReportExportController::class, 'export']);
     Route::get('/tasks', [TaskController::class, 'index']);
     Route::post('/tasks/ai-transcribe', [TaskController::class, 'aiTranscribe']);
     Route::post('/tasks/ai-parse', [TaskController::class, 'aiParse']);
@@ -117,8 +128,16 @@ Route::middleware('auth:sanctum')->group(function () {
     Route::post('/settings/whatsapp/test-send', [SettingController::class, 'testSend']);
     Route::post('/settings/whatsapp/test-send-file', [SettingController::class, 'testSendFile']);
     Route::post('/settings/whatsapp/run-reminders', [SettingController::class, 'runReminders']);
+    Route::post('/settings/whatsapp/simulate-bot', [SettingController::class, 'simulateWhatsappBot']);
+    Route::post('/settings/ai/test-provider', [SettingController::class, 'testAiProvider']);
+    Route::post('/settings/ai/check-all', [SettingController::class, 'checkAllAiProviders']);
+    Route::delete('/settings/ai/key', [SettingController::class, 'deleteAiProviderKey']);
     Route::get('/whatsapp-logs', [SettingController::class, 'logs']);
 });
+
+// Public Webhook 2-Arah Green-API WhatsApp Bot (dengan rate-limit)
+Route::post('/webhooks/whatsapp/green-api', [WhatsappWebhookController::class, 'handleGreenApi'])
+    ->middleware('throttle:120,1');
 
 // External Protected HTTP Cron Endpoint (pemicu reminder engine dari cron-job.org / cPanel)
 Route::match(['get', 'post'], '/cron/reminders', [SettingController::class, 'handleHttpCron']);

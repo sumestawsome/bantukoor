@@ -3,9 +3,12 @@
 namespace App\Http\Controllers\Api;
 
 use App\Models\DesignReference;
+use App\Policies\DesignReferencePolicy;
 use App\Services\ReferenceMatcherService;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
+use Illuminate\Support\Facades\Cache;
+use Illuminate\Support\Facades\DB;
 
 class ReferenceController extends BaseController
 {
@@ -42,7 +45,25 @@ class ReferenceController extends BaseController
      */
     public function index(Request $request): JsonResponse
     {
-        $query = DesignReference::query();
+        $query = DesignReference::query()->select([
+            'id',
+            'ormawa_id',
+            'division_id',
+            'title',
+            'year',
+            'event_name',
+            'division_name',
+            'design_type',
+            'category',
+            'subcategory',
+            'drive_url',
+            'thumbnail_url',
+            'color_palette',
+            'source',
+            'pic_name',
+            'created_at',
+            DB::raw('COALESCE(JSON_LENGTH(files), 0) as files_count'),
+        ]);
 
         if ($request->filled('search')) {
             $search = trim((string) $request->query('search'));
@@ -77,19 +98,24 @@ class ReferenceController extends BaseController
             ->orderBy('title')
             ->paginate($perPage);
 
-        // Ambil opsi filter dinamis untuk frontend
-        $availableDesignTypes = DesignReference::whereNotNull('design_type')
-            ->distinct()
-            ->pluck('design_type')
-            ->filter()
-            ->values();
-
-        $availableYears = DesignReference::whereNotNull('year')
-            ->distinct()
-            ->orderByDesc('year')
-            ->pluck('year')
-            ->filter()
-            ->values();
+        // Cache daftar filter unik 5 menit agar pagination/filtering tidak mengulang 2 DISTINCT scan
+        $filters = Cache::remember('bantukoor:references_filters', 300, function () {
+            return [
+                'design_types' => DesignReference::whereNotNull('design_type')
+                    ->distinct()
+                    ->pluck('design_type')
+                    ->filter()
+                    ->values()
+                    ->all(),
+                'years' => DesignReference::whereNotNull('year')
+                    ->distinct()
+                    ->orderByDesc('year')
+                    ->pluck('year')
+                    ->filter()
+                    ->values()
+                    ->all(),
+            ];
+        });
 
         return response()->json([
             'success' => true,
@@ -101,10 +127,7 @@ class ReferenceController extends BaseController
                 'per_page' => $references->perPage(),
                 'total' => $references->total(),
             ],
-            'filters' => [
-                'design_types' => $availableDesignTypes,
-                'years' => $availableYears,
-            ],
+            'filters' => $filters,
         ]);
     }
 
@@ -113,6 +136,10 @@ class ReferenceController extends BaseController
      */
     public function store(Request $request): JsonResponse
     {
+        if (! app(DesignReferencePolicy::class)->manage($request->user())) {
+            return $this->error('Hanya admin atau koordinator yang dapat menambahkan referensi desain.', 403);
+        }
+
         $validated = $request->validate([
             'title' => 'required|string|max:255',
             'year' => 'nullable|integer|min:2000|max:2099',
@@ -172,6 +199,8 @@ class ReferenceController extends BaseController
             'files' => $validated['files'] ?? [],
         ]);
 
+        Cache::forget('bantukoor:references_filters');
+
         return $this->success($reference, 'Referensi desain berhasil ditambahkan ke Bank Referensi', 201);
     }
 
@@ -198,6 +227,10 @@ class ReferenceController extends BaseController
 
         if (! $reference) {
             return $this->error('Referensi desain tidak ditemukan', 404);
+        }
+
+        if (! app(DesignReferencePolicy::class)->manage($request->user(), $reference)) {
+            return $this->error('Hanya admin atau koordinator yang dapat mengubah referensi desain.', 403);
         }
 
         $validated = $request->validate([
@@ -235,6 +268,7 @@ class ReferenceController extends BaseController
         }
 
         $reference->update($validated);
+        Cache::forget('bantukoor:references_filters');
 
         return $this->success($reference, 'Referensi desain berhasil diperbarui');
     }
@@ -242,7 +276,7 @@ class ReferenceController extends BaseController
     /**
      * Hapus referensi desain.
      */
-    public function destroy(int $id): JsonResponse
+    public function destroy(Request $request, int $id): JsonResponse
     {
         $reference = DesignReference::find($id);
 
@@ -250,7 +284,12 @@ class ReferenceController extends BaseController
             return $this->error('Referensi desain tidak ditemukan', 404);
         }
 
+        if (! app(DesignReferencePolicy::class)->manage($request->user(), $reference)) {
+            return $this->error('Hanya admin atau koordinator yang dapat menghapus referensi desain.', 403);
+        }
+
         $reference->delete();
+        Cache::forget('bantukoor:references_filters');
 
         return $this->success(null, 'Referensi desain berhasil dihapus');
     }

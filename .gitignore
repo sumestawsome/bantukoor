@@ -35,6 +35,8 @@ backend/public/build/
 backend/public/hot
 backend/public/storage
 backend/public/fonts-manifest.dev.json
+release/
+*.zip
 
 # 4. Log, Cache, Key, & Database Lokal Laravel
 backend/storage/*.key

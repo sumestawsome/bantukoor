@@ -52,14 +52,16 @@ return new class extends Migration
         });
 
         // Backfill pic_id dari task_pics (primary PIC) untuk data yang sudah ada
-        DB::statement('
-            UPDATE tasks t
-            SET t.pic_id = COALESCE(
-                (SELECT tp.user_id FROM task_pics tp WHERE tp.task_id = t.id AND tp.is_primary = 1 ORDER BY tp.id ASC LIMIT 1),
-                (SELECT tp2.user_id FROM task_pics tp2 WHERE tp2.task_id = t.id ORDER BY tp2.id ASC LIMIT 1)
-            )
-            WHERE t.pic_id IS NULL
-        ');
+        if (DB::getDriverName() === 'mysql') {
+            DB::statement('
+                UPDATE tasks t
+                SET t.pic_id = COALESCE(
+                    (SELECT tp.user_id FROM task_pics tp WHERE tp.task_id = t.id AND tp.is_primary = 1 ORDER BY tp.id ASC LIMIT 1),
+                    (SELECT tp2.user_id FROM task_pics tp2 WHERE tp2.task_id = t.id ORDER BY tp2.id ASC LIMIT 1)
+                )
+                WHERE t.pic_id IS NULL
+            ');
+        }
     }
 
     public function down(): void

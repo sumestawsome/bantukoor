@@ -1,7 +1,8 @@
 import axios from 'axios';
+import { clearQueryCache, invalidateQueryCache } from './queryCache';
 
 const api = axios.create({
-  baseURL: import.meta.env.VITE_API_URL || 'http://localhost:8000/api',
+  baseURL: import.meta.env.VITE_API_URL || 'http://127.0.0.1:8000/api',
   headers: {
     Accept: 'application/json',
     'Content-Type': 'application/json',
@@ -21,10 +22,23 @@ api.interceptors.request.use(
 );
 
 api.interceptors.response.use(
-  (response) => response,
+  (response) => {
+    const method = (response.config?.method || 'get').toLowerCase();
+    if (['post', 'put', 'patch', 'delete'].includes(method)) {
+      const url = response.config?.url || '';
+      if (url.startsWith('/auth/logout') || url.startsWith('/auth/login')) {
+        clearQueryCache();
+      } else if (!url.includes('simulate-bot') && !url.includes('run-reminders')) {
+        invalidateQueryCache();
+      }
+    }
+    return response;
+  },
   (error) => {
     if (error.response?.status === 401) {
+      clearQueryCache();
       localStorage.removeItem('bantukoor_token');
+      localStorage.removeItem('bantukoor_user_snapshot');
       localStorage.removeItem('bantukoor_user');
       if (
         typeof window !== 'undefined' &&

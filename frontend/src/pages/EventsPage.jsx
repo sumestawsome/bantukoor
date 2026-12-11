@@ -42,6 +42,7 @@ import {
 import EventFormModal from '../components/events/EventFormModal';
 import { useAuth } from '../contexts/AuthContext';
 import api from '../lib/api';
+import { cachedGet } from '../lib/queryCache';
 import { canManageMembers } from '../lib/permissions';
 
 const STATUS_BADGES = {
@@ -76,8 +77,8 @@ export default function EventsPage() {
     let cancelled = false;
 
     Promise.all([
-      api.get('/events'),
-      api.get('/members').catch(() => ({ data: { data: [] } })),
+      cachedGet('/events', { ttlMs: 30000 }),
+      cachedGet('/members', { ttlMs: 30000 }).catch(() => ({ data: { data: [] } })),
     ])
       .then(([eventsRes, membersRes]) => {
         if (cancelled) return;
@@ -105,8 +106,8 @@ export default function EventsPage() {
     setError(null);
     try {
       const [eventsRes, membersRes] = await Promise.all([
-        api.get('/events'),
-        api.get('/members').catch(() => ({ data: { data: [] } })),
+        cachedGet('/events', { force: true }),
+        cachedGet('/members', { force: true }).catch(() => ({ data: { data: [] } })),
       ]);
       setEvents(Array.isArray(eventsRes?.data?.data) ? eventsRes.data.data : []);
       setMembers(Array.isArray(membersRes?.data?.data) ? membersRes.data.data : []);

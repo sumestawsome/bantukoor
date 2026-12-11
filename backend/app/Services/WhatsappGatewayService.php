@@ -13,56 +13,239 @@ use Illuminate\Support\Facades\Log;
 
 class WhatsappGatewayService
 {
+    public const STRICT_TEST_GROUP_ID = '120363432766465224@g.us';
+
     /**
      * Ambil konfigurasi aktif (prioritas: system_settings > config/env).
      */
     public function getConfig(): array
     {
-        $provider = SystemSetting::get('wa_gateway_provider', config('services.whatsapp.provider', 'gowa'));
-        $mode = SystemSetting::get('wa_env_mode', config('services.whatsapp.mode', 'sandbox'));
+        $provider = SystemSetting::getString('wa_gateway_provider', (string) config('services.whatsapp.provider', 'gowa'));
+        $mode = SystemSetting::getString('wa_env_mode', (string) config('services.whatsapp.mode', 'sandbox'));
+
+        // Strict Allowlist Lock (Default aktif: hanya grup 120363432766465224@g.us)
+        $strictAllowlistEnabled = filter_var(
+            SystemSetting::get('wa_strict_allowlist_enabled', config('services.whatsapp.strict_allowlist_enabled', true)),
+            FILTER_VALIDATE_BOOLEAN
+        );
+        $rawAllowedTargets = SystemSetting::getString(
+            'wa_allowed_targets',
+            (string) (config('services.whatsapp.allowed_targets') ?: self::STRICT_TEST_GROUP_ID)
+        );
+        $allowedTargets = $this->parseAllowedTargets($rawAllowedTargets);
+        if ($strictAllowlistEnabled && empty($allowedTargets)) {
+            $allowedTargets = [self::STRICT_TEST_GROUP_ID];
+        }
 
         // GOWA VPS REST API
-        $gowaBaseUrl = SystemSetting::get('gowa_base_url', config('services.whatsapp.gowa_base_url', 'https://wa.sumestawsome.xyz'));
-        $gowaUser = SystemSetting::get('gowa_basic_user', config('services.whatsapp.gowa_user', 'bantukoor'));
-        $gowaPass = SystemSetting::get('gowa_basic_pass', config('services.whatsapp.gowa_pass', 'BantuKoor2026!'));
-        $gowaDeviceId = SystemSetting::get('gowa_device_id', config('services.whatsapp.gowa_device_id', 'bacba13d-220a-4338-bd87-d5d4ba433f62'));
+        $gowaBaseUrl = SystemSetting::getString('gowa_base_url', (string) config('services.whatsapp.gowa_base_url', 'https://wa.sumestawsome.xyz'));
+        $gowaUser = SystemSetting::getString('gowa_basic_user', (string) config('services.whatsapp.gowa_user', 'bantukoor'));
+        $gowaPass = SystemSetting::getSecret('gowa_basic_pass', (string) config('services.whatsapp.gowa_pass', 'BantuKoor2026!'));
+        $gowaDeviceId = SystemSetting::getString('gowa_device_id', (string) config('services.whatsapp.gowa_device_id', 'bacba13d-220a-4338-bd87-d5d4ba433f62'));
 
-        // Green-API
-        $greenApiUrl = SystemSetting::get('green_api_url', config('services.whatsapp.green_api_url', 'https://7107.api.greenapi.com'));
-        $greenApiMediaUrl = SystemSetting::get('green_api_media_url', config('services.whatsapp.green_api_media_url', 'https://7107.api.greenapi.com'));
-        $greenApiIdInstance = SystemSetting::get('green_api_id_instance', config('services.whatsapp.green_api_id_instance', '710722801308'));
-        $greenApiTokenInstance = SystemSetting::get('green_api_token_instance', config('services.whatsapp.green_api_token_instance', ''));
+        // Green-API (idInstance wajib dipertahankan sebagai string yang di-trim)
+        $greenApiUrl = $this->normalizeGreenApiBaseUrl(
+            SystemSetting::getString('green_api_url', (string) config('services.whatsapp.green_api_url', 'https://7107.api.greenapi.com'))
+        );
+        $greenApiMediaUrl = $this->normalizeGreenApiBaseUrl(
+            SystemSetting::getString('green_api_media_url', (string) config('services.whatsapp.green_api_media_url', 'https://7107.api.greenapi.com'))
+        );
+        $greenApiIdInstance = $this->normalizeGreenApiIdInstance(
+            SystemSetting::getString('green_api_id_instance', (string) config('services.whatsapp.green_api_id_instance', '710722801308'))
+        );
+        $greenApiTokenInstance = SystemSetting::getSecret(
+            'green_api_token_instance',
+            (string) config('services.whatsapp.green_api_token_instance', '')
+        );
 
         // Fonnte API
-        $token = SystemSetting::get('fonnte_api_token', config('services.whatsapp.fonnte_token', ''));
-        $baseUrl = SystemSetting::get('fonnte_base_url', config('services.whatsapp.fonnte_url', 'https://api.fonnte.com/send'));
+        $token = SystemSetting::getSecret('fonnte_api_token', (string) config('services.whatsapp.fonnte_token', ''));
+        $baseUrl = SystemSetting::getString('fonnte_base_url', (string) config('services.whatsapp.fonnte_url', 'https://api.fonnte.com/send'));
 
-        // Group IDs & Reminder settings
-        $sandboxGroupId = SystemSetting::get('wa_sandbox_group_id', config('services.whatsapp.sandbox_group_id', ''));
-        $divisionGroupId = SystemSetting::get('wa_division_group_id', config('services.whatsapp.division_group_id', ''));
+        // Group IDs & Reminder settings (Default Sandbox Group ID ke 120363432766465224@g.us)
+        $sandboxGroupId = SystemSetting::getString(
+            'wa_sandbox_group_id',
+            (string) (config('services.whatsapp.sandbox_group_id') ?: self::STRICT_TEST_GROUP_ID)
+        );
+        if ($sandboxGroupId === '') {
+            $sandboxGroupId = $allowedTargets[0] ?? self::STRICT_TEST_GROUP_ID;
+        }
+        $divisionGroupId = SystemSetting::getString('wa_division_group_id', (string) config('services.whatsapp.division_group_id', ''));
         $reminderEnabled = filter_var(
             SystemSetting::get('wa_reminder_enabled', config('services.whatsapp.reminder_enabled', true)),
             FILTER_VALIDATE_BOOLEAN
         );
-        $reminderHour = SystemSetting::get('wa_reminder_hour', config('services.whatsapp.reminder_hour', '12:00'));
+        $reminderHour = SystemSetting::getString('wa_reminder_hour', (string) config('services.whatsapp.reminder_hour', '12:00'));
+
+        // Webhook Bot Secret & Dual AI Assistant (Gemini + Groq)
+        $defaultWebhookSecret = app()->environment('production') ? '' : 'bantukoor-webhook-2026';
+        $webhookSecret = SystemSetting::getString('wa_webhook_secret', (string) (config('services.whatsapp.webhook_secret') ?: $defaultWebhookSecret));
+        $groqApiKey = SystemSetting::getSecret('groq_api_key', (string) config('services.groq.key', ''));
+        $groqModel = SystemSetting::getString('groq_model', (string) config('services.groq.chat_model', 'llama-3.3-70b-versatile'));
+        $groqEnabled = filter_var(SystemSetting::get('groq_enabled', config('services.groq.enabled', true)), FILTER_VALIDATE_BOOLEAN);
+
+        $geminiApiKey = SystemSetting::getSecret('gemini_api_key', (string) config('services.gemini.key', ''));
+        $geminiModel = SystemSetting::getString('gemini_model', (string) config('services.gemini.chat_model', 'gemini-3.5-flash-lite'));
+        $geminiEnabled = filter_var(SystemSetting::get('gemini_enabled', config('services.gemini.enabled', true)), FILTER_VALIDATE_BOOLEAN);
 
         return [
-            'provider' => (string) $provider,
-            'mode' => (string) $mode,
-            'gowa_base_url' => trim((string) $gowaBaseUrl),
-            'gowa_user' => trim((string) $gowaUser),
-            'gowa_pass' => (string) $gowaPass,
-            'gowa_device_id' => trim((string) $gowaDeviceId),
-            'green_api_url' => trim((string) $greenApiUrl),
-            'green_api_media_url' => trim((string) $greenApiMediaUrl),
-            'green_api_id_instance' => trim((string) $greenApiIdInstance),
-            'green_api_token_instance' => trim((string) $greenApiTokenInstance),
-            'token' => trim((string) $token),
-            'base_url' => (string) $baseUrl,
-            'sandbox_group_id' => trim((string) $sandboxGroupId),
-            'division_group_id' => trim((string) $divisionGroupId),
+            'provider' => $provider,
+            'mode' => $mode,
+            'strict_allowlist_enabled' => $strictAllowlistEnabled,
+            'allowed_targets' => $allowedTargets,
+            'allowed_targets_raw' => implode(',', $allowedTargets),
+            'gowa_base_url' => $gowaBaseUrl,
+            'gowa_user' => $gowaUser,
+            'gowa_pass' => $gowaPass,
+            'gowa_device_id' => $gowaDeviceId,
+            'green_api_url' => $greenApiUrl,
+            'green_api_media_url' => $greenApiMediaUrl,
+            'green_api_id_instance' => $greenApiIdInstance,
+            'green_api_token_instance' => $greenApiTokenInstance,
+            'token' => $token,
+            'base_url' => $baseUrl,
+            'sandbox_group_id' => $sandboxGroupId,
+            'division_group_id' => $divisionGroupId,
             'reminder_enabled' => $reminderEnabled,
-            'reminder_hour' => (string) $reminderHour,
+            'reminder_hour' => $reminderHour,
+            'webhook_secret' => $webhookSecret,
+            'groq_api_key' => $groqApiKey,
+            'groq_model' => $groqModel,
+            'groq_enabled' => $groqEnabled,
+            'gemini_api_key' => $geminiApiKey,
+            'gemini_model' => $geminiModel,
+            'gemini_enabled' => $geminiEnabled,
+        ];
+    }
+
+    /**
+     * Normalkan Base URL Green-API (tanpa trailing slash atau path /waInstance yang tidak sengaja ikut).
+     */
+    private function normalizeGreenApiBaseUrl(string $url): string
+    {
+        $cleaned = trim($url);
+        $cleaned = preg_replace('#/waInstance\d+.*$#i', '', $cleaned) ?? $cleaned;
+
+        return rtrim($cleaned, '/');
+    }
+
+    /**
+     * Normalkan ID Instance Green-API sebagai string murni (hapus spasi & prefiks waInstance jika ada).
+     */
+    private function normalizeGreenApiIdInstance(string $idInstance): string
+    {
+        $cleaned = trim($idInstance);
+
+        return preg_replace('/^waInstance/i', '', $cleaned) ?? $cleaned;
+    }
+
+    /**
+     * Pecah daftar target allowlist yang dipisahkan koma/baris baru menjadi format kanonikal.
+     */
+    private function parseAllowedTargets(string $raw): array
+    {
+        $parts = preg_split('/[\s,]+/', trim($raw)) ?: [];
+        $normalized = [];
+
+        foreach ($parts as $part) {
+            $item = trim($part);
+            if ($item === '') {
+                continue;
+            }
+            $canonical = $this->normalizeTargetForAllowlist($item);
+            if ($canonical !== '') {
+                $normalized[] = $canonical;
+            }
+        }
+
+        return array_values(array_unique($normalized));
+    }
+
+    /**
+     * Normalkan target ke format @g.us (grup) atau @c.us (chat pribadi).
+     */
+    public function normalizeTargetForAllowlist(string $target): string
+    {
+        $trimmed = trim($target);
+        if ($trimmed === '') {
+            return '';
+        }
+
+        if (str_ends_with($trimmed, '@g.us')) {
+            return $trimmed;
+        }
+
+        if (str_starts_with($trimmed, '1203') || str_contains($trimmed, '-')) {
+            return preg_replace('/@(g\.us|c\.us|s\.whatsapp\.net)$/i', '', $trimmed).'@g.us';
+        }
+
+        return $this->formatTargetForGreenApi($trimmed);
+    }
+
+    /**
+     * Pastikan target berada dalam daftar grup allowlist dan bukan chat pribadi (@c.us / @s.whatsapp.net).
+     */
+    public function isTargetAllowed(string $target, array $config): bool
+    {
+        if (empty($config['strict_allowlist_enabled'])) {
+            return true;
+        }
+
+        $canonical = $this->normalizeTargetForAllowlist($target);
+        if ($canonical === '' || str_ends_with($canonical, '@c.us') || str_ends_with($canonical, '@s.whatsapp.net')) {
+            return false;
+        }
+
+        if (! str_ends_with($canonical, '@g.us')) {
+            return false;
+        }
+
+        $allowed = $config['allowed_targets'] ?? [self::STRICT_TEST_GROUP_ID];
+
+        return in_array($canonical, $allowed, true);
+    }
+
+    /**
+     * Catat upaya pengiriman yang ditolak oleh Strict Allowlist ke whatsapp_logs.
+     */
+    private function logBlockedByAllowlist(
+        string $target,
+        string $message,
+        array $meta,
+        array $config,
+        string $reason
+    ): array {
+        $canonical = $this->normalizeTargetForAllowlist($target) ?: $target;
+
+        $log = WhatsappLog::create([
+            'type' => $meta['type'] ?? 'reminder',
+            'milestone' => $meta['milestone'] ?? null,
+            'environment' => $meta['environment'] ?? $config['mode'],
+            'event_id' => $meta['event_id'] ?? null,
+            'division_id' => $meta['division_id'] ?? null,
+            'task_id' => $meta['task_id'] ?? null,
+            'recipient' => $canonical ?: '(Kosong)',
+            'message' => $message,
+            'status' => 'blocked_by_allowlist',
+            'provider' => $config['provider'],
+            'response_payload' => json_encode([
+                'blocked' => true,
+                'reason' => $reason,
+                'allowed_targets' => $config['allowed_targets'],
+            ]),
+            'sent_at' => null,
+        ]);
+
+        Log::notice("WhatsApp target [{$canonical}] blocked by strict allowlist (provider: {$config['provider']}): {$reason}");
+
+        return [
+            'success' => false,
+            'blocked' => true,
+            'status' => 'blocked_by_allowlist',
+            'target' => $canonical,
+            'message' => $message,
+            'log_id' => $log->id,
+            'error' => $reason,
         ];
     }
 
@@ -214,6 +397,17 @@ class WhatsappGatewayService
             ];
         }
 
+        // Strict Allowlist Guard: kunci pengiriman hanya ke grup allowlist (mencegah kebocoran kuota & chat pribadi)
+        if ($config['strict_allowlist_enabled'] && ! $this->isTargetAllowed($target, $config)) {
+            return $this->logBlockedByAllowlist(
+                $target,
+                $finalMessage,
+                $meta,
+                $config,
+                'Diblokir oleh Strict WhatsApp Allowlist. Hanya grup terdaftar ('.implode(', ', $config['allowed_targets']).') yang diizinkan menerima pesan.'
+            );
+        }
+
         // Cek jika mode simulasi eksplisit
         if ($provider === 'simulation') {
             $log = WhatsappLog::create([
@@ -337,7 +531,7 @@ class WhatsappGatewayService
 
         try {
             $endpoint = "{$baseUrl}/send/message";
-            $req = Http::withBasicAuth($user, $pass)->timeout(25);
+            $req = Http::withBasicAuth($user, $pass)->connectTimeout(3)->timeout(8);
 
             if (! empty($deviceId)) {
                 $req->withHeaders(['X-Device-Id' => $deviceId]);
@@ -565,7 +759,7 @@ class WhatsappGatewayService
 
         try {
             $endpoint = "{$baseUrl}/waInstance{$idInstance}/sendMessage/{$tokenInstance}";
-            $response = Http::timeout(25)->asJson()->post($endpoint, [
+            $response = Http::connectTimeout(3)->timeout(8)->asJson()->post($endpoint, [
                 'chatId' => $formattedTarget,
                 'message' => $finalMessage,
             ]);
@@ -702,6 +896,17 @@ class WhatsappGatewayService
                 'log_id' => $log->id,
                 'error' => 'Target ID WhatsApp belum diatur',
             ];
+        }
+
+        // Strict Allowlist Guard untuk pengiriman file
+        if ($config['strict_allowlist_enabled'] && ! $this->isTargetAllowed($target, $config)) {
+            return $this->logBlockedByAllowlist(
+                $target,
+                "[File: {$fileName}] ".$finalCaption,
+                $meta,
+                $config,
+                'Pengiriman file diblokir oleh Strict WhatsApp Allowlist. Hanya grup terdaftar ('.implode(', ', $config['allowed_targets']).') yang diizinkan.'
+            );
         }
 
         if ($provider === 'simulation') {
@@ -937,9 +1142,35 @@ class WhatsappGatewayService
     /**
      * Ambil daftar grup WhatsApp yang terhubung di provider aktif (Green-API atau GOWA).
      */
-    public function fetchGroups(): array
+    public function fetchGroups(array $overrides = []): array
     {
         $config = $this->getConfig();
+
+        if (! empty($overrides['provider'])) {
+            $config['provider'] = trim((string) $overrides['provider']);
+        }
+        if (! empty($overrides['green_api_url'])) {
+            $config['green_api_url'] = $this->normalizeGreenApiBaseUrl((string) $overrides['green_api_url']);
+        }
+        if (! empty($overrides['green_api_id_instance'])) {
+            $config['green_api_id_instance'] = $this->normalizeGreenApiIdInstance((string) $overrides['green_api_id_instance']);
+        }
+        if (! empty($overrides['green_api_token_instance'])) {
+            $config['green_api_token_instance'] = trim((string) $overrides['green_api_token_instance']);
+        }
+        if (! empty($overrides['gowa_base_url'])) {
+            $config['gowa_base_url'] = rtrim(trim((string) $overrides['gowa_base_url']), '/');
+        }
+        if (! empty($overrides['gowa_basic_user'])) {
+            $config['gowa_user'] = trim((string) $overrides['gowa_basic_user']);
+        }
+        if (! empty($overrides['gowa_basic_pass'])) {
+            $config['gowa_pass'] = (string) $overrides['gowa_basic_pass'];
+        }
+        if (! empty($overrides['gowa_device_id'])) {
+            $config['gowa_device_id'] = trim((string) $overrides['gowa_device_id']);
+        }
+
         $provider = $config['provider'];
 
         if ($provider === 'green_api') {
@@ -958,17 +1189,19 @@ class WhatsappGatewayService
     }
 
     /**
-     * Ambil daftar grup WhatsApp via Green-API (getChats).
+     * Ambil daftar grup WhatsApp via Green-API (getChats / fallback getContacts).
      */
     protected function fetchGroupsFromGreenApi(array $config): array
     {
-        $baseUrl = rtrim($config['green_api_url'] ?: 'https://7107.api.greenapi.com', '/');
-        $idInstance = $config['green_api_id_instance'];
-        $tokenInstance = $config['green_api_token_instance'];
+        $baseUrl = $this->normalizeGreenApiBaseUrl($config['green_api_url'] ?: 'https://7107.api.greenapi.com');
+        $idInstance = $this->normalizeGreenApiIdInstance((string) ($config['green_api_id_instance'] ?? ''));
+        $tokenInstance = trim((string) ($config['green_api_token_instance'] ?? ''));
 
-        if (empty($idInstance) || empty($tokenInstance)) {
+        if ($idInstance === '' || $tokenInstance === '') {
             return [
                 'success' => false,
+                'status_code' => 422,
+                'id_instance_used' => $idInstance,
                 'message' => 'Kredensial Green-API (ID Instance atau API Token Instance) belum diisi.',
                 'groups' => [],
             ];
@@ -979,9 +1212,28 @@ class WhatsappGatewayService
             $response = Http::timeout(20)->get($endpoint);
 
             if (! $response->successful()) {
+                $body = trim((string) $response->body());
+                $json = $response->json();
+                $detail = is_array($json) ? ($json['message'] ?? $json['error'] ?? $body) : $body;
+                $detailStr = trim((string) $detail);
+
+                if (stripos($detailStr.' '.$body, 'Instance is deleted') !== false) {
+                    return [
+                        'success' => false,
+                        'status_code' => $response->status(),
+                        'id_instance_used' => $idInstance,
+                        'base_url_used' => $baseUrl,
+                        'message' => "Instance Green-API ({$idInstance}) sudah dihapus atau tidak aktif di server Green-API (HTTP {$response->status()}: Instance is deleted). Perbarui ID Instance & API Token Instance yang masih aktif di pengaturan lalu coba muat ulang.",
+                        'groups' => [],
+                    ];
+                }
+
                 return [
                     'success' => false,
-                    'message' => "Gagal mengambil daftar grup Green-API (HTTP {$response->status()}): {$response->body()}",
+                    'status_code' => $response->status(),
+                    'id_instance_used' => $idInstance,
+                    'base_url_used' => $baseUrl,
+                    'message' => "Gagal mengambil daftar grup Green-API untuk instance {$idInstance} (HTTP {$response->status()}): ".($detailStr !== '' ? $detailStr : $body),
                     'groups' => [],
                 ];
             }
@@ -991,28 +1243,50 @@ class WhatsappGatewayService
                 $rawChats = [];
             }
 
-            $normalized = [];
-            foreach ($rawChats as $chat) {
-                $chatId = $chat['id'] ?? '';
-                $isGroup = (($chat['type'] ?? '') === 'group') || str_ends_with($chatId, '@g.us');
-                if (! $isGroup) {
-                    continue;
+            $groupsByJid = [];
+            $collectGroup = function (array $item) use (&$groupsByJid): void {
+                $chatId = trim((string) ($item['id'] ?? ''));
+                $isGroup = (($item['type'] ?? '') === 'group') || str_ends_with($chatId, '@g.us');
+                if (! $isGroup || $chatId === '') {
+                    return;
                 }
 
-                $normalized[] = [
+                $name = trim((string) ($item['name'] ?? ($item['contactName'] ?? '')));
+                $groupsByJid[$chatId] = [
                     'jid' => $chatId,
-                    'name' => $chat['name'] ?: 'Grup Tanpa Nama',
+                    'name' => $name !== '' ? $name : 'Grup Tanpa Nama',
                     'topic' => '',
                     'participants_count' => 0,
                     'is_parent' => false,
                 ];
+            };
+
+            foreach ($rawChats as $chat) {
+                if (is_array($chat)) {
+                    $collectGroup($chat);
+                }
             }
 
+            // Fallback ke getContacts jika getChats berhasil namun cache chat grup masih kosong
+            if (empty($groupsByJid)) {
+                $contactsEndpoint = "{$baseUrl}/waInstance{$idInstance}/getContacts/{$tokenInstance}";
+                $contactsResponse = Http::timeout(20)->get($contactsEndpoint);
+                if ($contactsResponse->successful() && is_array($contactsResponse->json())) {
+                    foreach ($contactsResponse->json() as $contact) {
+                        if (is_array($contact)) {
+                            $collectGroup($contact);
+                        }
+                    }
+                }
+            }
+
+            $normalized = array_values($groupsByJid);
             usort($normalized, fn ($a, $b) => strcasecmp($a['name'], $b['name']));
 
             return [
                 'success' => true,
                 'count' => count($normalized),
+                'id_instance_used' => $idInstance,
                 'groups' => $normalized,
                 'message' => 'Berhasil memuat '.count($normalized).' grup dari Green-API.',
             ];
@@ -1021,6 +1295,8 @@ class WhatsappGatewayService
 
             return [
                 'success' => false,
+                'status_code' => 502,
+                'id_instance_used' => $idInstance,
                 'message' => 'Terjadi kesalahan saat menghubungi server Green-API: '.$e->getMessage(),
                 'groups' => [],
             ];

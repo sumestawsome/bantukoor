@@ -1,8 +1,7 @@
 import { useState } from 'react';
-import { Link, useNavigate } from 'react-router-dom';
+import { Link, useLocation, useNavigate } from 'react-router-dom';
 import {
   ArrowRight,
-  KeyRound,
   Layers,
   Lock,
   Mail,
@@ -25,8 +24,18 @@ import { useAuth } from '../contexts/AuthContext';
 
 export default function LoginPage() {
   const navigate = useNavigate();
+  const location = useLocation();
   const { login } = useAuth();
   const toast = useToast();
+
+  const rawRedirect = new URLSearchParams(location.search).get('redirect') || '';
+  const redirectPath =
+    rawRedirect.startsWith('/') &&
+      !rawRedirect.startsWith('//') &&
+      !rawRedirect.startsWith('/\\')
+      ? rawRedirect
+      : '/dashboard';
+  const hasCustomRedirect = redirectPath !== '/dashboard';
 
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
@@ -43,21 +52,18 @@ export default function LoginPage() {
     const result = await login(email.trim(), password);
 
     if (result.success) {
-      const fullToken = result.data?.token || '';
-      const tokenSnippet =
-        fullToken.length > 18
-          ? `${fullToken.slice(0, 10)}...${fullToken.slice(-8)}`
-          : fullToken;
-
       setStatusBanner({
         type: 'success',
         message: result.message || 'Login berhasil',
-        tokenSnippet,
       });
-      toast.success('Login berhasil! Mengalihkan ke Dashboard...');
+      toast.success(
+        hasCustomRedirect
+          ? 'Login berhasil! Mengalihkan kembali ke workspace tugas...'
+          : 'Login berhasil! Mengalihkan ke Dashboard...'
+      );
 
       setTimeout(() => {
-        navigate('/dashboard', { replace: true });
+        navigate(redirectPath, { replace: true });
       }, 1000);
     } else {
       const errMsg = result.message || 'Email atau kata sandi tidak valid.';
@@ -118,15 +124,11 @@ export default function LoginPage() {
               title={statusBanner.message}
               className="mb-5"
             >
-              {statusBanner.tokenSnippet && (
-                <div className="flex items-center gap-1.5 font-mono text-[11px] bg-white/80 border border-[#0C8C5E]/30 px-2 py-1 text-slate-800 break-all mt-1.5">
-                  <KeyRound className="size-3 text-[#0C8C5E] shrink-0" />
-                  <span>Token: {statusBanner.tokenSnippet}</span>
-                </div>
-              )}
               {statusBanner.type === 'success' && (
                 <div className="text-[11px] mt-1">
-                  Mengalihkan ke Dashboard BantuKoor...
+                  {hasCustomRedirect
+                    ? 'Mengalihkan kembali ke Workspace Tugas BantuKoor...'
+                    : 'Mengalihkan ke Dashboard BantuKoor...'}
                 </div>
               )}
             </Alert>
@@ -168,42 +170,46 @@ export default function LoginPage() {
             </Button>
           </form>
 
-          {/* Quick Demo Login */}
-          <Divider label="QUICK DEMO LOGIN (AKUN SEEDER)" className="mt-6 mb-4" />
+          {/* Quick Demo Login (Hanya tampil pada environment pengembangan lokal) */}
+          {import.meta.env.DEV && (
+            <>
+              <Divider label="QUICK DEMO LOGIN (AKUN SEEDER)" className="mt-6 mb-4" />
 
-          <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
-            <button
-              type="button"
-              onClick={() =>
-                applyDemoCredentials('sumestacreative@gmail.com', 'password123', 'Super Admin')
-              }
-              className="p-2.5 border border-slate-200 hover:border-[#0C8C5E] bg-slate-50 hover:bg-[#0C8C5E]/5 text-left transition-colors cursor-pointer group"
-            >
-              <div className="flex items-center gap-1.5 text-xs font-bold text-slate-900 group-hover:text-[#0C8C5E]">
-                <Zap className="size-3.5 text-[#0C8C5E] shrink-0" />
-                <span>Super Admin</span>
-              </div>
-              <Text variant="mono" className="text-[11px] text-slate-500 mt-1 truncate">
-                sumestacreative@gmail.com
-              </Text>
-            </button>
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                <button
+                  type="button"
+                  onClick={() =>
+                    applyDemoCredentials('sumestacreative@gmail.com', 'password123', 'Super Admin')
+                  }
+                  className="p-2.5 border border-slate-200 hover:border-[#0C8C5E] bg-slate-50 hover:bg-[#0C8C5E]/5 text-left transition-colors cursor-pointer group"
+                >
+                  <div className="flex items-center gap-1.5 text-xs font-bold text-slate-900 group-hover:text-[#0C8C5E]">
+                    <Zap className="size-3.5 text-[#0C8C5E] shrink-0" />
+                    <span>Super Admin</span>
+                  </div>
+                  <Text variant="mono" className="text-[11px] text-slate-500 mt-1 truncate">
+                    sumestacreative@gmail.com
+                  </Text>
+                </button>
 
-            <button
-              type="button"
-              onClick={() =>
-                applyDemoCredentials('cici@humediktif.jaya', 'password123', 'Koor Divisi')
-              }
-              className="p-2.5 border border-slate-200 hover:border-[#F97316] bg-slate-50 hover:bg-[#F97316]/5 text-left transition-colors cursor-pointer group"
-            >
-              <div className="flex items-center gap-1.5 text-xs font-bold text-slate-900 group-hover:text-[#F97316]">
-                <Zap className="size-3.5 text-[#F97316] shrink-0" />
-                <span>Cheentya (Koor Divisi)</span>
+                <button
+                  type="button"
+                  onClick={() =>
+                    applyDemoCredentials('cici@humediktif.jaya', 'password123', 'Koor Divisi')
+                  }
+                  className="p-2.5 border border-slate-200 hover:border-[#F97316] bg-slate-50 hover:bg-[#F97316]/5 text-left transition-colors cursor-pointer group"
+                >
+                  <div className="flex items-center gap-1.5 text-xs font-bold text-slate-900 group-hover:text-[#F97316]">
+                    <Zap className="size-3.5 text-[#F97316] shrink-0" />
+                    <span>Cheentya (Koor Divisi)</span>
+                  </div>
+                  <Text variant="mono" className="text-[11px] text-slate-500 mt-1 truncate">
+                    cici@humediktif.jaya
+                  </Text>
+                </button>
               </div>
-              <Text variant="mono" className="text-[11px] text-slate-500 mt-1 truncate">
-                cici@humediktif.jaya
-              </Text>
-            </button>
-          </div>
+            </>
+          )}
 
           {/* Link Registrasi */}
           <div className="mt-6 pt-4 border-t border-slate-100 text-center text-xs text-slate-600">

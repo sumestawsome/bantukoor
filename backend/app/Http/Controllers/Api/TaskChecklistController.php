@@ -4,6 +4,7 @@ namespace App\Http\Controllers\Api;
 
 use App\Models\Task;
 use App\Models\TaskChecklist;
+use App\Policies\TaskPolicy;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
 
@@ -18,6 +19,10 @@ class TaskChecklistController extends BaseController
 
         if (! $task) {
             return $this->error('Tugas tidak ditemukan', 404);
+        }
+
+        if (! app(TaskPolicy::class)->executeTask($request->user(), $task)) {
+            return $this->error('Anda tidak memiliki hak akses untuk mengubah checklist tugas ini.', 403);
         }
 
         $validated = $request->validate([
@@ -52,6 +57,11 @@ class TaskChecklistController extends BaseController
 
         if (! $checklist) {
             return $this->error('Item checklist tidak ditemukan', 404);
+        }
+
+        $task = $checklist->task;
+        if (! $task || ! app(TaskPolicy::class)->executeTask($request->user(), $task)) {
+            return $this->error('Anda tidak memiliki hak akses untuk memperbarui checklist tugas ini.', 403);
         }
 
         $validated = $request->validate([
@@ -92,12 +102,17 @@ class TaskChecklistController extends BaseController
     /**
      * Hapus butir checklist.
      */
-    public function destroy(string|int $id): JsonResponse
+    public function destroy(Request $request, string|int $id): JsonResponse
     {
         $checklist = TaskChecklist::find($id);
 
         if (! $checklist) {
             return $this->error('Item checklist tidak ditemukan', 404);
+        }
+
+        $task = $checklist->task;
+        if (! $task || ! app(TaskPolicy::class)->executeTask($request->user(), $task)) {
+            return $this->error('Anda tidak memiliki hak akses untuk menghapus checklist tugas ini.', 403);
         }
 
         $checklist->delete();

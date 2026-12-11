@@ -7,7 +7,7 @@ export function Table({ children, className = '', ...props }) {
   return (
     <div
       className={cn(
-        'w-full border border-slate-200 bg-white rounded-none shadow-none overflow-x-auto',
+        'w-full max-w-full min-w-0 border border-slate-200 bg-white rounded-none shadow-none overflow-x-auto',
         className
       )}
     >

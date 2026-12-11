@@ -7,6 +7,8 @@ use App\Models\DesignSystemColor;
 use App\Models\DesignSystemLink;
 use App\Models\Division;
 use App\Models\Event;
+use App\Policies\DivisionPolicy;
+use App\Policies\EventPolicy;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\DB;
@@ -54,6 +56,15 @@ class DesignSystemController extends BaseController
         $targetModel = $morphClass::find($validated['designable_id']);
         if (! $targetModel) {
             return $this->error("Data target {$validated['designable_type']} dengan ID {$validated['designable_id']} tidak ditemukan.", 404);
+        }
+
+        $actor = $request->user();
+        $authorized = $targetModel instanceof Event
+            ? app(EventPolicy::class)->update($actor, $targetModel)
+            : app(DivisionPolicy::class)->update($actor, $targetModel);
+
+        if (! $authorized) {
+            return $this->error('Anda tidak memiliki hak akses untuk mengubah Design System ini.', 403);
         }
 
         $designSystem = DB::transaction(function () use ($morphClass, $validated) {
